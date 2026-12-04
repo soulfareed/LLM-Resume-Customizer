@@ -69,8 +69,8 @@ export function ResultView({
         </div>
       )}
 
-      <div className="grid gap-5 min-[900px]:grid-cols-[330px_minmax(0,1fr)] min-[900px]:items-start">
-        <aside className="order-2 space-y-4 min-[900px]:order-1">
+      <div className="grid grid-cols-1 gap-5 min-[900px]:grid-cols-[330px_minmax(0,1fr)] min-[900px]:items-start">
+        <aside className="space-y-4">
           <div className="relative overflow-hidden rounded-2xl bg-ink p-5 text-cream shadow-card">
             <div className="absolute -right-12 -top-16 h-40 w-40 rounded-full bg-accent/25 blur-3xl" />
             <div className="relative flex items-center justify-between gap-4">
@@ -79,7 +79,7 @@ export function ResultView({
                   Match score
                 </p>
                 <p className="mt-2 font-serif text-[22px] leading-tight">{band.label}</p>
-                <p className="mt-1.5 max-w-[150px] text-[11px] leading-relaxed text-cream/55">
+                <p className="mt-1.5 max-w-[150px] break-words text-[11px] leading-relaxed text-cream/55">
                   {band.note}
                 </p>
               </div>
@@ -159,7 +159,7 @@ export function ResultView({
                     <span className="mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded-full bg-ink/5 text-[9px] font-semibold tabular-nums text-ink-muted">
                       {index + 1}
                     </span>
-                    <span className="text-[11.5px] leading-relaxed text-ink-soft">{change}</span>
+                    <span className="break-words text-[11.5px] leading-relaxed text-ink-soft">{change}</span>
                   </li>
                 ))}
               </ol>
@@ -167,7 +167,7 @@ export function ResultView({
           )}
         </aside>
 
-        <div className="order-1 overflow-hidden rounded-[22px] border border-line bg-cream shadow-paper min-[900px]:order-2">
+        <div className="overflow-hidden rounded-[22px] border border-line bg-cream shadow-paper">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-cream/90 px-3 py-2.5 sm:px-4">
             <div className="flex items-center gap-1 rounded-full bg-paper/80 p-1">
               <button

@@ -7,7 +7,7 @@ function DiffText({ original, updated }: { original: string; updated: string }) 
   const tokens = diffWords(original, updated);
 
   return (
-    <p className="whitespace-pre-wrap text-[13px] leading-[1.75] text-ink-soft">
+    <p className="whitespace-pre-wrap break-words text-[13px] leading-[1.75] text-ink-soft">
       {tokens.map((token: DiffToken, index: number) => {
         if (token.kind === "removed") {
           return (

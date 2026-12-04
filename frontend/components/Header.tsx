@@ -25,9 +25,10 @@ export function Header() {
           </span>
           <Link
             href="#workspace"
-            className="inline-flex items-center gap-1.5 rounded-full bg-ink px-4 py-2 text-xs font-semibold text-cream transition-all duration-200 hover:-translate-y-0.5 hover:bg-ink-soft hover:shadow-lift focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-ink px-3.5 py-2 text-xs font-semibold text-cream transition-all duration-200 hover:-translate-y-0.5 hover:bg-ink-soft hover:shadow-lift focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-paper sm:px-4"
           >
-            Start tailoring
+            <span className="hidden min-[380px]:inline">Start tailoring</span>
+            <span className="min-[380px]:hidden">Start</span>
             <ArrowUpRightIcon className="h-3.5 w-3.5" />
           </Link>
         </div>

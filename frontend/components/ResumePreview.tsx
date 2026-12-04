@@ -36,7 +36,7 @@ export function ResumePreview({ resume }: { resume: ResumeData }) {
   const hasCertifications = resume.certifications.length > 0;
 
   return (
-    <article className="bg-[#fffefb] px-6 py-8 text-ink sm:px-10 sm:py-10">
+    <article className="break-words bg-[#fffefb] px-6 py-8 text-ink sm:px-10 sm:py-10">
       <header className="border-b border-line pb-5">
         <h2 className="font-serif text-[30px] leading-tight tracking-tight text-ink sm:text-[34px]">
           {resume.name || "Your Name"}

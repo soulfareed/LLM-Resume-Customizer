@@ -67,7 +67,7 @@ export function ResumeUpload({ file, onSelect, onClear, disabled }: ResumeUpload
               <p className="truncate text-[13px] font-semibold text-ink" title={file.name}>
                 {file.name}
               </p>
-              <p className="mt-0.5 flex items-center gap-2 text-[11px] text-ink-muted">
+              <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-ink-muted">
                 <span>{formatBytes(file.size)}</span>
                 <span className="text-ink-faint">·</span>
                 <span className="uppercase">{file.name.split(".").pop()}</span>

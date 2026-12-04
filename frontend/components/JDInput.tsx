@@ -16,7 +16,7 @@ export function JDInput({ value, onChange, onUseSample, disabled }: JDInputProps
 
   return (
     <section aria-labelledby="jd-heading" className="flex h-full flex-col">
-      <div className="mb-3 flex items-end justify-between gap-4">
+      <div className="mb-3 flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
         <div>
           <div className="flex items-center gap-2">
             <span className="text-[10px] font-semibold tabular-nums tracking-[0.18em] text-accent">

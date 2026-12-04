@@ -171,7 +171,7 @@ export default function HomePage() {
 
       <main className="mx-auto max-w-6xl px-5 sm:px-8">
         <section className="pb-10 pt-12 sm:pb-14 sm:pt-16">
-          <div className="grid items-end gap-10 lg:grid-cols-[1.45fr_0.85fr]">
+          <div className="grid grid-cols-1 items-end gap-10 lg:grid-cols-[1.45fr_0.85fr]">
             <div>
               <div className="flex items-center gap-3">
                 <span className="h-px w-8 bg-accent/50" />
@@ -230,14 +230,14 @@ export default function HomePage() {
                 </div>
               )}
 
-              <div className="grid gap-7 min-[900px]:grid-cols-[1.2fr_0.8fr] min-[900px]:gap-8">
+              <div className="grid grid-cols-1 gap-7 min-[900px]:grid-cols-[1.2fr_0.8fr] min-[900px]:gap-8">
                 <JDInput
                   value={jobDescription}
                   onChange={setJobDescription}
                   onUseSample={handleUseSample}
                   disabled={loading}
                 />
-                <div className="flex flex-col gap-6">
+                <div className="flex min-w-0 flex-col gap-6">
                   <ResumeUpload
                     file={file}
                     onSelect={handleFileSelect}
@@ -285,7 +285,7 @@ export default function HomePage() {
           )}
 
           {!loading && !result && (
-            <div className="mt-5 grid gap-2.5 sm:grid-cols-3">
+            <div className="mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
               {TRUST_POINTS.map(({ icon: Icon, title, detail }) => (
                 <div
                   key={title}
