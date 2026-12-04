@@ -315,6 +315,16 @@ Option A — Blueprint (recommended):
    - `ALLOWED_ORIGINS` — the deployed frontend origin, e.g. `https://tailor-resume.vercel.app` (comma-separated, no trailing slash).
 
 `render.yaml` also pins `LLM_PROVIDER=gemini`, `GEMINI_MODEL=gemini-3.5-flash-lite`, the fallback list, `GEMINI_API_VERSION=v1beta`, and `GEMINI_THINKING_LEVEL=MINIMAL`. Change those values to switch models without code changes.
+
+### Render troubleshooting
+
+- **“No open ports detected”** means the Start Command is binding to `127.0.0.1` only. It must be exactly:
+  ```bash
+  uvicorn app.main:app --host 0.0.0.0 --port $PORT
+  ```
+- **`get_logger()` TypeError in FastAPI telemetry** comes from a stale/older `opentelemetry-api` in the build environment. The backend disables FastAPI native telemetry and `requirements.txt` pins `opentelemetry-api==1.45.3`. Redeploy with **Clear build cache & deploy** if Render kept an older package.
+- Set **Health Check Path** to `/health`; both `GET` and `HEAD` return `200`.
+- If Render reports Python `3.14`, set `PYTHON_VERSION=3.12.8` in the service environment and redeploy. The Blueprint already does this.
 4. Deploy and confirm `https://<service>.onrender.com/health` returns `{"status":"ok"}`.
 
 Option B — manual web service:

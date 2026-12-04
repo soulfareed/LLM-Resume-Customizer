@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -28,6 +28,14 @@ app = FastAPI(
     title="Resume Customizer API",
     description="Tailor a resume to a job description using an LLM.",
     version="1.0.0",
+    # We don't use OpenTelemetry; disabling FastAPI's native telemetry avoids a
+    # dependency conflict between newer FastAPI and older OpenTelemetry builds.
+    telemetry={
+        "tracing": False,
+        "metrics": False,
+        "logs": False,
+        "operation_spans": False,
+    },
 )
 
 app.add_middleware(
@@ -45,6 +53,12 @@ app.include_router(resume_router)
 @app.get("/health", tags=["health"])
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.head("/health", include_in_schema=False)
+def health_head() -> Response:
+    """Support HEAD checks used by some hosting health probes."""
+    return Response(status_code=200)
 
 
 @app.exception_handler(RequestValidationError)
