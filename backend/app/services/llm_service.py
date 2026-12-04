@@ -314,6 +314,72 @@ def _normalize_sections(sections: list[SectionName]) -> list[SectionName]:
     return [section for section in ALL_SECTIONS if section in sections]
 
 
+def _provider_chain(settings: Settings) -> list[str]:
+    """Primary provider first, then configured fallback providers."""
+    chain = [_validate_provider(settings)]
+    for raw in settings.llm_fallback_providers.split(","):
+        provider = raw.strip().lower()
+        if provider in SUPPORTED_PROVIDERS and provider not in chain:
+            chain.append(provider)
+    return chain
+
+
+def _has_credentials(settings: Settings, provider: str) -> bool:
+    if provider == "gemini":
+        return bool(settings.gemini_api_key.strip())
+    return bool(settings.groq_api_key.strip())
+
+
+def _missing_key_error(provider: str) -> LLMServiceError:
+    key = "GEMINI_API_KEY" if provider == "gemini" else "GROQ_API_KEY"
+    return LLMServiceError(
+        503,
+        f"The AI service isn't configured yet. Add {key} to the backend environment.",
+    )
+
+
+def _run_provider(
+    provider: str,
+    provider_client: ProviderClient,
+    messages: list[Message],
+    settings: Settings,
+    selected: list[SectionName],
+) -> CustomizeResponse:
+    """Run one provider with one JSON-repair retry and validate the result."""
+    try:
+        raw = _request_completion(provider_client, messages, settings, provider)
+        try:
+            result = _parse_llm_response(raw)
+        except (ValueError, ValidationError) as first_error:
+            repair_messages = messages + [
+                {"role": "assistant", "content": raw},
+                {"role": "user", "content": build_repair_prompt(raw, _validation_message(first_error))},
+            ]
+            repaired = _request_completion(
+                provider_client, repair_messages, settings, provider, temperature=0.1
+            )
+            try:
+                result = _parse_llm_response(repaired)
+            except (ValueError, ValidationError):
+                raise LLMServiceError(
+                    502,
+                    "The AI returned a response we couldn't read. Please try again.",
+                ) from None
+    except LLMServiceError:
+        raise
+    except Exception as exc:
+        raise _map_provider_error(exc, provider) from exc
+
+    # Guarantee section scoping even if the model ignores the instruction.
+    if "summary" not in selected:
+        result.customized_resume.summary = result.original_summary
+    if "skills" not in selected:
+        result.customized_resume.skills = result.original_skills
+    if "experience" not in selected:
+        result.customized_resume.experience = result.original_experience
+    return result
+
+
 def customize_resume(
     job_description: str,
     resume_text: str,
@@ -321,10 +387,10 @@ def customize_resume(
     *,
     settings: Settings | None = None,
     client: ProviderClient | None = None,
+    clients: dict[str, ProviderClient] | None = None,
 ) -> CustomizeResponse:
-    """Call the selected LLM, validate the output and retry once if malformed."""
+    """Try the primary provider, then fall back across providers (e.g. Groq)."""
     settings = settings or get_settings()
-    provider = _validate_provider(settings)
     selected = _normalize_sections(sections)
     if not selected:
         raise LLMServiceError(400, "Select at least one section to customize.")
@@ -358,41 +424,54 @@ def customize_resume(
         },
     ]
 
-    provider_client = client or _create_client(settings, provider)
+    providers = _provider_chain(settings)
+    primary = providers[0]
+    injected = dict(clients or {})
+    if client is not None:
+        injected.setdefault(primary, client)
 
-    try:
-        raw = _request_completion(provider_client, messages, settings, provider)
+    first_error: LLMServiceError | None = None
+    attempted_fallback = False
+
+    for index, provider in enumerate(providers):
+        provider_client = injected.get(provider)
+        if provider_client is None:
+            if not _has_credentials(settings, provider):
+                if first_error is None:
+                    first_error = _missing_key_error(provider)
+                logger.info("Skipping provider %s: no credentials configured", provider)
+                continue
+            provider_client = _create_client(settings, provider)
+
+        if index > 0:
+            attempted_fallback = True
+            logger.warning("Trying fallback AI provider: %s", provider)
+
         try:
-            result = _parse_llm_response(raw)
-        except (ValueError, ValidationError) as first_error:
-            repair_messages = messages + [
-                {"role": "assistant", "content": raw},
-                {"role": "user", "content": build_repair_prompt(raw, _validation_message(first_error))},
-            ]
-            repaired = _request_completion(
-                provider_client, repair_messages, settings, provider, temperature=0.1
+            result = _run_provider(provider, provider_client, messages, settings, selected)
+        except LLMServiceError as exc:
+            if first_error is None:
+                first_error = exc
+            logger.warning(
+                "Provider %s failed (status=%s); trying next provider if available",
+                provider,
+                exc.status_code,
             )
-            try:
-                result = _parse_llm_response(repaired)
-            except (ValueError, ValidationError):
-                raise LLMServiceError(
-                    502,
-                    "The AI returned a response we couldn't read. Please try again.",
-                ) from None
-    except LLMServiceError:
-        raise
-    except Exception as exc:
-        raise _map_provider_error(exc, provider) from exc
+            continue
 
-    # Guarantee section scoping even if the model ignores the instruction.
-    if "summary" not in selected:
-        result.customized_resume.summary = result.original_summary
-    if "skills" not in selected:
-        result.customized_resume.skills = result.original_skills
-    if "experience" not in selected:
-        result.customized_resume.experience = result.original_experience
+        result.sections = selected
+        result.truncated = jd_truncated or resume_truncated
+        result.warnings = warnings
+        if provider != primary:
+            logger.info("Fallback AI provider succeeded: %s", provider)
+        return result
 
-    result.sections = selected
-    result.truncated = jd_truncated or resume_truncated
-    result.warnings = warnings
-    return result
+    if attempted_fallback:
+        raise LLMServiceError(
+            502, "All AI providers are temporarily unavailable. Please try again shortly."
+        )
+    if first_error is not None:
+        raise first_error
+    raise LLMServiceError(
+        503, "No AI provider is configured. Add GEMINI_API_KEY or GROQ_API_KEY."
+    )

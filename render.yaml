@@ -22,5 +22,11 @@ services:
         value: v1beta
       - key: GEMINI_THINKING_LEVEL
         value: MINIMAL
+      - key: LLM_FALLBACK_PROVIDERS
+        value: groq
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: llama-3.3-70b-versatile
       - key: ALLOWED_ORIGINS
         sync: false

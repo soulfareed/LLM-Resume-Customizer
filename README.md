@@ -16,7 +16,7 @@ The editing is intentionally conservative: the LLM may reorder, rephrase, and em
 | File generation | `reportlab` (PDF), `python-docx` (DOCX), plain text |
 | LLM (default) | Google Gemini API via the official `google-genai` Python SDK |
 | Model | `GEMINI_MODEL`, default `gemini-3.5-flash-lite`, with automatic fallbacks |
-| LLM (optional) | Groq via the official `groq` Python SDK, selected with `LLM_PROVIDER=groq` |
+| LLM (fallback) | Groq via the official `groq` Python SDK; Gemini automatically falls back to Groq |
 | Config | `pydantic-settings` + `.env` |
 | Hosting | Vercel (frontend) + Render (backend) |
 
@@ -111,10 +111,11 @@ The system prompt (`backend/app/services/prompts.py`) is the core of the product
 5. **Consistent score.** `match_score` uses a stated 45/35/20 rubric: keyword coverage, experience relevance, skills overlap.
 6. **Strict output contract.** Gemini is called with `response_mime_type="application/json"` and a Pydantic `response_schema`, temperature `0.3`, and `thinking_level=MINIMAL` for latency. Groq uses JSON mode. Output is validated with Pydantic either way.
 7. **Automatic model fallback.** If the primary Gemini model is rate-limited (429) or overloaded (5xx/404), the backend tries the models in `GEMINI_FALLBACK_MODELS` before surfacing an error. This is what keeps the app usable on free-tier quota.
-8. **Section scoping is enforced.** The model extracts the source summary, skills and experience. After validation, any unselected section is overwritten with that source data — the UI promise does not rely on prompt compliance alone.
-9. **One repair retry.** If JSON parsing or schema validation fails, the bad response is sent back with a repair instruction once. A second failure returns a friendly HTTP 502.
-10. **Input caps.** The JD is capped at 12,000 characters and the resume at 16,000; the response includes `truncated` and human-readable `warnings`.
-11. **Safe errors.** Rate limits, timeouts, auth failures, bad requests, and connection failures are mapped to clear HTTP errors. Raw provider errors and stack traces never reach the client.
+8. **Cross-provider fallback.** After the Gemini model chain fails, the backend tries Groq (`LLM_FALLBACK_PROVIDERS=groq`) when `GROQ_API_KEY` is configured. Both providers receive the same source resume, JD and schema.
+9. **Section scoping is enforced.** The model extracts the source summary, skills and experience. After validation, any unselected section is overwritten with that source data — the UI promise does not rely on prompt compliance alone.
+10. **One repair retry.** If JSON parsing or schema validation fails, the bad response is sent back with a repair instruction once. A second failure moves to the next provider, then returns a friendly HTTP 502.
+11. **Input caps.** The JD is capped at 12,000 characters and the resume at 16,000; the response includes `truncated` and human-readable `warnings`.
+12. **Safe errors.** Rate limits, timeouts, auth failures, bad requests, and connection failures are mapped to clear HTTP errors. Raw provider errors and stack traces never reach the client.
 
 ## API
 
@@ -264,15 +265,16 @@ Backend (`backend/.env`):
 
 ```dotenv
 LLM_PROVIDER=gemini
+LLM_FALLBACK_PROVIDERS=groq
 GEMINI_API_KEY=your_gemini_api_key_here
 GEMINI_MODEL=gemini-3.5-flash-lite
-GEMINI_FALLBACK_MODELS=gemini-flash-lite-latest,gemini-3.1-flash-lite
+GEMINI_FALLBACK_MODELS=gemini-3.1-flash-lite,gemini-flash-lite-latest
 GEMINI_API_VERSION=v1beta
 GEMINI_THINKING_LEVEL=MINIMAL
 ALLOWED_ORIGINS=http://localhost:3000,http://localhost:3001
 
-# Optional alternative provider
-GROQ_API_KEY=
+# Used automatically if Gemini fails
+GROQ_API_KEY=your_groq_api_key_here
 GROQ_MODEL=llama-3.3-70b-versatile
 ```
 
@@ -311,7 +313,8 @@ Option A — Blueprint (recommended):
 1. Push the repository to GitHub.
 2. In Render, choose **New → Blueprint** and select the repo. `render.yaml` configures a Python web service with root directory `backend`.
 3. Set the secret env vars:
-   - `GEMINI_API_KEY` — your key.
+   - `GEMINI_API_KEY` — your Gemini key.
+   - `GROQ_API_KEY` — your Groq key, used when Gemini fails.
    - `ALLOWED_ORIGINS` — the deployed frontend origin, e.g. `https://tailor-resume.vercel.app` (comma-separated, no trailing slash).
 
 `render.yaml` also pins `LLM_PROVIDER=gemini`, `GEMINI_MODEL=gemini-3.5-flash-lite`, the fallback list, `GEMINI_API_VERSION=v1beta`, and `GEMINI_THINKING_LEVEL=MINIMAL`. Change those values to switch models without code changes.
@@ -364,7 +367,7 @@ Option B — manual web service:
 - **No persistence or accounts.** Resume text lives in memory for the request and is not stored. The parsed text is sent to Google Gemini (or Groq if selected) for processing, so that provider's data policy applies.
 - **LLM guardrails are strong but not a guarantee.** The prompt forbids fabrication and the UI shows a diff, but the candidate must review every claim before sending.
 - **Input caps.** JD 12,000 chars; resume 16,000 chars. Longer inputs are truncated and the response includes a warning.
-- **Free-tier realities.** Render free instances cold-start after inactivity (the first request can take 30–60s), and Gemini/Groq free-tier rate limits can return HTTP 429. The default Flash-Lite model usually completes in 3–5 seconds; the backend then tries the fallback models if the primary quota is exhausted. `gemini-3.5-flash` has a much smaller free quota and can return 429 on a busy day.
+- **Free-tier realities.** Render free instances cold-start after inactivity (the first request can take 30–60s), and Gemini/Groq free-tier rate limits can return HTTP 429. The default Flash-Lite model usually completes in 3–5 seconds; the backend then tries the Gemini fallback models and finally Groq if `GROQ_API_KEY` is set. `gemini-3.6-flash` / `gemini-3.5-flash` have much smaller free quotas and can return 429 on a busy day.
 - **One result at a time.** Re-tailoring replaces the current result; there is no saved history or version comparison.
 - **Diff is word-level, not semantic.** It is intentionally a small custom implementation. Heavily rewritten prose can look busy even when the meaning is preserved.
 - **No streaming.** The endpoint returns one validated JSON object after the LLM finishes; this keeps validation and the repair retry simple.

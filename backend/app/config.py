@@ -10,6 +10,8 @@ class Settings(BaseSettings):
 
     # Provider selection: "gemini" or "groq". Empty means auto-detect from keys.
     llm_provider: str = ""
+    # Comma-separated fallback providers. Groq is used if Gemini cannot answer.
+    llm_fallback_providers: str = "groq"
     llm_temperature: float = 0.3
     llm_max_tokens: int = 8_000
     llm_timeout_seconds: float = 30.0
