@@ -1,8 +1,7 @@
-"""LLM integration with a single, swappable provider boundary.
+"""Provider-agnostic LLM integration.
 
-Gemini (official ``google-genai`` SDK) is the default. Groq remains supported
-as an alternative and can be selected with ``LLM_PROVIDER=groq``. The rest of
-the app only depends on ``customize_resume()`` returning a validated response.
+Any OpenAI-compatible ``/chat/completions`` endpoint can be used. Change the
+base URL, key and model in the environment; no provider-specific code changes.
 """
 
 from __future__ import annotations
@@ -10,23 +9,10 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any, cast
+from dataclasses import dataclass
+from typing import Any
 
 import httpx
-from google import genai
-from google.genai import errors as genai_errors
-from google.genai import types as genai_types
-from groq import (
-    APIConnectionError,
-    APIStatusError,
-    APITimeoutError,
-    AuthenticationError,
-    BadRequestError,
-    Groq,
-    InternalServerError,
-    NotFoundError,
-    RateLimitError,
-)
 from pydantic import ValidationError
 
 from app.config import Settings, get_settings
@@ -36,8 +22,6 @@ from app.services.prompts import SYSTEM_PROMPT, build_repair_prompt, build_user_
 logger = logging.getLogger(__name__)
 
 Message = dict[str, str]
-ProviderClient = Groq | genai.Client | httpx.Client
-SUPPORTED_PROVIDERS = {"openrouter", "gemini", "groq"}
 
 
 class LLMServiceError(Exception):
@@ -47,6 +31,15 @@ class LLMServiceError(Exception):
         super().__init__(message)
         self.status_code = status_code
         self.message = message
+
+
+@dataclass(frozen=True)
+class ProviderConfig:
+    name: str
+    base_url: str
+    api_key: str
+    model: str
+    extra_headers: dict[str, str]
 
 
 def truncate_text(text: str, limit: int) -> tuple[str, bool]:
@@ -85,157 +78,83 @@ def extract_json_object(raw: str) -> dict[str, Any]:
     return payload
 
 
-def _validate_provider(settings: Settings) -> str:
-    provider = settings.provider
-    if provider not in SUPPORTED_PROVIDERS:
+def _parse_extra_headers(raw: str, label: str) -> dict[str, str]:
+    if not raw.strip():
+        return {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
         raise LLMServiceError(
-            503, "LLM_PROVIDER must be either 'gemini' or 'groq'. Check the backend environment."
-        )
-    return provider
-
-
-def _create_client(settings: Settings, provider: str) -> ProviderClient:
-    if provider == "openrouter":
-        key = settings.openrouter_api_key.strip()
-        if not key:
-            raise LLMServiceError(
-                503, "The AI service isn't configured yet. Add OPENROUTER_API_KEY."
-            )
-        headers = {
-            "Authorization": f"Bearer {key}",
-            "Content-Type": "application/json",
-            "X-Title": "Resume Customizer",
-        }
-        if settings.openrouter_referer.strip():
-            headers["HTTP-Referer"] = settings.openrouter_referer.strip()
-        return httpx.Client(timeout=settings.llm_timeout_seconds, headers=headers)
-
-    if provider == "gemini":
-        if not settings.gemini_api_key.strip():
-            raise LLMServiceError(
-                503,
-                "The AI service isn't configured yet. Add GEMINI_API_KEY to the backend environment.",
-            )
-        return genai.Client(
-            api_key=settings.gemini_api_key,
-            http_options=genai_types.HttpOptions(
-                api_version=settings.gemini_api_version,
-                timeout=int(settings.llm_timeout_seconds * 1000),
-                retry_options=genai_types.HttpRetryOptions(
-                    attempts=2,
-                    initial_delay=0.5,
-                    max_delay=4.0,
-                ),
-            ),
-        )
-
-    if not settings.groq_api_key.strip():
+            503, f"{label} LLM headers must be valid JSON."
+        ) from exc
+    if not isinstance(data, dict) or any(
+        not isinstance(key, str) or not isinstance(value, str) for key, value in data.items()
+    ):
         raise LLMServiceError(
-            503,
-            "The AI service isn't configured yet. Add GROQ_API_KEY to the backend environment.",
+            503, f"{label} LLM headers must be a JSON object of string values."
         )
-    return Groq(api_key=settings.groq_api_key, timeout=settings.llm_timeout_seconds)
+    return data
 
 
-def _gemini_models(settings: Settings) -> list[str]:
-    """Primary model first, then optional comma-separated fallbacks."""
-    models: list[str] = []
-    for raw in [settings.gemini_model, *settings.gemini_fallback_models.split(",")]:
-        model = raw.strip()
-        if model and model not in models:
-            models.append(model)
-    return models
-
-
-def _gemini_completion(
-    client: genai.Client,
-    messages: list[Message],
-    settings: Settings,
-    temperature: float,
-) -> str:
-    system_instruction = next(
-        (message["content"] for message in messages if message["role"] == "system"), None
-    )
-    contents = [
-        genai_types.Content(
-            role="model" if message["role"] == "assistant" else "user",
-            parts=[genai_types.Part(text=message["content"])],
+def _provider_configs(settings: Settings) -> list[ProviderConfig]:
+    configs = [
+        ProviderConfig(
+            name="primary",
+            base_url=settings.llm_base_url.strip(),
+            api_key=settings.llm_api_key.strip(),
+            model=settings.llm_model.strip(),
+            extra_headers=_parse_extra_headers(settings.llm_extra_headers, "primary"),
         )
-        for message in messages
-        if message["role"] != "system"
     ]
-    thinking_config = (
-        genai_types.ThinkingConfig(thinking_level=settings.gemini_thinking_level)
-        if settings.gemini_thinking_level.strip()
-        else None
-    )
-    config = genai_types.GenerateContentConfig(
-        system_instruction=system_instruction,
-        temperature=temperature,
-        max_output_tokens=settings.llm_max_tokens,
-        response_mime_type="application/json",
-        response_schema=LLMOutput,
-        thinking_config=thinking_config,
-    )
 
-    models = _gemini_models(settings)
-    for index, model in enumerate(models):
-        try:
-            response = client.models.generate_content(
-                model=model, contents=contents, config=config
+    fallback_values = (
+        settings.llm_fallback_base_url.strip(),
+        settings.llm_fallback_api_key.strip(),
+        settings.llm_fallback_model.strip(),
+    )
+    if any(fallback_values):
+        if not all(fallback_values):
+            logger.warning(
+                "Fallback LLM config is incomplete (base URL, key and model are required); ignoring it"
             )
-        except genai_errors.APIError as exc:
-            # Retry a different model when this one is exhausted/unavailable.
-            retryable = {404, 429, 500, 502, 503}
-            if exc.code in retryable and index < len(models) - 1:
-                logger.warning(
-                    "Gemini model %s unavailable (%s); trying fallback", model, exc.code
+        else:
+            configs.append(
+                ProviderConfig(
+                    name="fallback",
+                    base_url=fallback_values[0],
+                    api_key=fallback_values[1],
+                    model=fallback_values[2],
+                    extra_headers=_parse_extra_headers(
+                        settings.llm_fallback_extra_headers, "fallback"
+                    ),
                 )
-                continue
-            raise
-
-        text = response.text or ""
-        if not text.strip():
-            raise ValueError("The model returned an empty response.")
-        if model != settings.gemini_model:
-            logger.info("Gemini fallback model used: %s", model)
-        return text
-
-    raise ValueError("No Gemini model was available.")
+            )
+    return configs
 
 
-def _groq_completion(
-    client: Groq,
-    messages: list[Message],
-    settings: Settings,
-    temperature: float,
-) -> str:
-    response = client.chat.completions.create(
-        model=settings.groq_model,
-        messages=messages,
-        temperature=temperature,
-        max_tokens=settings.llm_max_tokens,
-        response_format={"type": "json_object"},
-    )
-    if not response.choices:
-        raise ValueError("The model returned no choices.")
-    content = response.choices[0].message.content or ""
-    if not content.strip():
-        raise ValueError("The model returned an empty response.")
-    return content
+def _create_http_client(config: ProviderConfig, settings: Settings) -> httpx.Client:
+    headers = {
+        "Authorization": f"Bearer {config.api_key}",
+        "Content-Type": "application/json",
+        **config.extra_headers,
+    }
+    return httpx.Client(timeout=settings.llm_timeout_seconds, headers=headers)
 
 
-def _openrouter_completion(
+def _chat_completion(
     client: httpx.Client,
+    config: ProviderConfig,
     messages: list[Message],
     settings: Settings,
     temperature: float,
 ) -> str:
-    """Call OpenRouter's OpenAI-compatible chat completions endpoint."""
+    if not config.base_url or not config.model:
+        raise LLMServiceError(503, "LLM_BASE_URL and LLM_MODEL must be configured.")
+
     response = client.post(
-        f"{settings.openrouter_base_url.rstrip('/')}/chat/completions",
+        f"{config.base_url.rstrip('/')}/chat/completions",
         json={
-            "model": settings.openrouter_model,
+            "model": config.model,
             "messages": messages,
             "temperature": temperature,
             "max_tokens": settings.llm_max_tokens,
@@ -245,33 +164,12 @@ def _openrouter_completion(
     response.raise_for_status()
     payload = response.json()
     try:
-        content = payload["choices"][0]["message"]["content"] or ""
+        content = payload["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError) as exc:
         raise ValueError("The model returned an unexpected response shape.") from exc
-    if not content.strip():
+    if not isinstance(content, str) or not content.strip():
         raise ValueError("The model returned an empty response.")
     return content
-
-
-def _request_completion(
-    client: ProviderClient,
-    messages: list[Message],
-    settings: Settings,
-    provider: str,
-    *,
-    temperature: float | None = None,
-) -> str:
-    """Make one completion call using the selected provider."""
-    resolved_temperature = settings.llm_temperature if temperature is None else temperature
-    if provider == "openrouter":
-        return _openrouter_completion(
-            cast(httpx.Client, client), messages, settings, resolved_temperature
-        )
-    if provider == "gemini":
-        return _gemini_completion(
-            cast(genai.Client, client), messages, settings, resolved_temperature
-        )
-    return _groq_completion(cast(Groq, client), messages, settings, resolved_temperature)
 
 
 def _parse_llm_response(raw: str) -> CustomizeResponse:
@@ -291,75 +189,12 @@ def _validation_message(exc: Exception) -> str:
     return f"The response was not valid JSON: {exc}"
 
 
-def _map_gemini_error(exc: Exception) -> LLMServiceError:
+def _map_http_error(exc: Exception) -> LLMServiceError:
     if isinstance(exc, httpx.TimeoutException):
         return LLMServiceError(504, "The AI took too long to respond. Please try again.")
     if isinstance(exc, httpx.NetworkError):
         return LLMServiceError(
-            502, "We couldn't reach the AI service. Please check your connection and try again."
-        )
-    if isinstance(exc, genai_errors.APIError):
-        code = int(getattr(exc, "code", 0) or 0)
-        if code == 429:
-            return LLMServiceError(
-                429, "The AI service is busy right now. Please wait a moment and try again."
-            )
-        if code in (401, 403):
-            return LLMServiceError(
-                503,
-                "The AI service rejected its credentials. Check the backend AI configuration.",
-            )
-        if code == 404:
-            return LLMServiceError(
-                503,
-                "The configured AI model isn't available. Check GEMINI_MODEL in the backend environment.",
-            )
-        if code == 504:
-            return LLMServiceError(504, "The AI took too long to respond. Please try again.")
-        if code in (400, 422):
-            return LLMServiceError(
-                502,
-                "The AI service rejected the request. Check the configured Gemini model and try again.",
-            )
-        return LLMServiceError(502, "The AI service had a temporary problem. Please try again.")
-    return LLMServiceError(502, "The AI service returned an unexpected response. Please try again.")
-
-
-def _map_groq_error(exc: Exception) -> LLMServiceError:
-    if isinstance(exc, RateLimitError):
-        return LLMServiceError(
-            429, "The AI service is busy right now. Please wait a moment and try again."
-        )
-    if isinstance(exc, AuthenticationError):
-        return LLMServiceError(
-            503, "The AI service is unavailable because of a configuration issue. Please try again later."
-        )
-    if isinstance(exc, APITimeoutError):
-        return LLMServiceError(504, "The AI took too long to respond. Please try again.")
-    if isinstance(exc, APIConnectionError):
-        return LLMServiceError(
-            502, "We couldn't reach the AI service. Please check your connection and try again."
-        )
-    if isinstance(exc, NotFoundError):
-        return LLMServiceError(
-            503,
-            "The configured Groq model isn't available. Check GROQ_MODEL in the backend environment.",
-        )
-    if isinstance(exc, BadRequestError):
-        return LLMServiceError(
-            502, "The AI service rejected the request. Please shorten the inputs and try again."
-        )
-    if isinstance(exc, (InternalServerError, APIStatusError)):
-        return LLMServiceError(502, "The AI service had a temporary problem. Please try again.")
-    return LLMServiceError(502, "The AI service returned an unexpected response. Please try again.")
-
-
-def _map_openrouter_error(exc: Exception) -> LLMServiceError:
-    if isinstance(exc, httpx.TimeoutException):
-        return LLMServiceError(504, "The AI took too long to respond. Please try again.")
-    if isinstance(exc, httpx.NetworkError):
-        return LLMServiceError(
-            502, "We couldn't reach the AI service. Please check your connection and try again."
+            502, "We couldn't reach the AI service. Please check the connection and try again."
         )
     if isinstance(exc, httpx.HTTPStatusError):
         code = exc.response.status_code
@@ -370,36 +205,21 @@ def _map_openrouter_error(exc: Exception) -> LLMServiceError:
         if code in (401, 403):
             return LLMServiceError(
                 503,
-                "OpenRouter rejected its credentials or the model is not available to this key.",
+                "The AI provider rejected its credentials. Check the configured API key.",
             )
         if code == 404:
             return LLMServiceError(
                 503,
-                "The configured OpenRouter model isn't available. Check OPENROUTER_MODEL.",
+                "The configured model or endpoint isn't available. Check LLM_MODEL and LLM_BASE_URL.",
             )
         if code in (400, 422):
             return LLMServiceError(
                 502,
-                "OpenRouter rejected the request. Check the configured free model and try again.",
+                "The AI provider rejected the request. Check the configured model and try again.",
             )
         if code >= 500:
             return LLMServiceError(502, "The AI service had a temporary problem. Please try again.")
     return LLMServiceError(502, "The AI service returned an unexpected response. Please try again.")
-
-
-def _map_provider_error(exc: Exception, provider: str) -> LLMServiceError:
-    """Translate SDK exceptions into safe HTTP errors. Never expose raw details."""
-    if isinstance(exc, httpx.HTTPStatusError):
-        logger.warning(
-            "%s request failed: HTTP %s", provider, exc.response.status_code
-        )
-    else:
-        logger.warning("%s request failed: %s", provider, type(exc).__name__)
-    if provider == "openrouter":
-        return _map_openrouter_error(exc)
-    if provider == "gemini":
-        return _map_gemini_error(exc)
-    return _map_groq_error(exc)
 
 
 def _normalize_sections(sections: list[SectionName]) -> list[SectionName]:
@@ -407,46 +227,18 @@ def _normalize_sections(sections: list[SectionName]) -> list[SectionName]:
     return [section for section in ALL_SECTIONS if section in sections]
 
 
-def _provider_chain(settings: Settings) -> list[str]:
-    """Primary provider first, then configured fallback providers."""
-    chain = [_validate_provider(settings)]
-    for raw in settings.llm_fallback_providers.split(","):
-        provider = raw.strip().lower()
-        if provider in SUPPORTED_PROVIDERS and provider not in chain:
-            chain.append(provider)
-    return chain
-
-
-def _has_credentials(settings: Settings, provider: str) -> bool:
-    if provider == "openrouter":
-        return bool(settings.openrouter_api_key.strip())
-    if provider == "gemini":
-        return bool(settings.gemini_api_key.strip())
-    return bool(settings.groq_api_key.strip())
-
-
-def _missing_key_error(provider: str) -> LLMServiceError:
-    key = {
-        "openrouter": "OPENROUTER_API_KEY",
-        "gemini": "GEMINI_API_KEY",
-        "groq": "GROQ_API_KEY",
-    }.get(provider, "OPENROUTER_API_KEY")
-    return LLMServiceError(
-        503,
-        f"The AI service isn't configured yet. Add {key} to the backend environment.",
-    )
-
-
 def _run_provider(
-    provider: str,
-    provider_client: ProviderClient,
+    config: ProviderConfig,
+    provider_client: httpx.Client,
     messages: list[Message],
     settings: Settings,
     selected: list[SectionName],
 ) -> CustomizeResponse:
     """Run one provider with one JSON-repair retry and validate the result."""
     try:
-        raw = _request_completion(provider_client, messages, settings, provider)
+        raw = _chat_completion(
+            provider_client, config, messages, settings, settings.llm_temperature
+        )
         try:
             result = _parse_llm_response(raw)
         except (ValueError, ValidationError) as first_error:
@@ -454,8 +246,8 @@ def _run_provider(
                 {"role": "assistant", "content": raw},
                 {"role": "user", "content": build_repair_prompt(raw, _validation_message(first_error))},
             ]
-            repaired = _request_completion(
-                provider_client, repair_messages, settings, provider, temperature=0.1
+            repaired = _chat_completion(
+                provider_client, config, repair_messages, settings, temperature=0.1
             )
             try:
                 result = _parse_llm_response(repaired)
@@ -467,7 +259,7 @@ def _run_provider(
     except LLMServiceError:
         raise
     except Exception as exc:
-        raise _map_provider_error(exc, provider) from exc
+        raise _map_http_error(exc) from exc
 
     # Guarantee section scoping even if the model ignores the instruction.
     if "summary" not in selected:
@@ -485,10 +277,9 @@ def customize_resume(
     sections: list[SectionName],
     *,
     settings: Settings | None = None,
-    client: ProviderClient | None = None,
-    clients: dict[str, ProviderClient] | None = None,
+    clients: dict[str, httpx.Client] | None = None,
 ) -> CustomizeResponse:
-    """Try the primary provider, then fall back across providers (e.g. Groq)."""
+    """Try the configured OpenAI-compatible provider, then the fallback."""
     settings = settings or get_settings()
     selected = _normalize_sections(sections)
     if not selected:
@@ -523,54 +314,59 @@ def customize_resume(
         },
     ]
 
-    providers = _provider_chain(settings)
-    primary = providers[0]
-    injected = dict(clients or {})
-    if client is not None:
-        injected.setdefault(primary, client)
-
+    configs = _provider_configs(settings)
+    injected = clients or {}
     first_error: LLMServiceError | None = None
     attempted_fallback = False
 
-    for index, provider in enumerate(providers):
-        provider_client = injected.get(provider)
+    for index, config in enumerate(configs):
+        provider_client = injected.get(config.name)
+        created_client = False
         if provider_client is None:
-            if not _has_credentials(settings, provider):
+            if not config.api_key:
                 if first_error is None:
-                    first_error = _missing_key_error(provider)
-                logger.info("Skipping provider %s: no credentials configured", provider)
+                    first_error = LLMServiceError(
+                        503,
+                        "The AI service isn't configured. Set LLM_API_KEY (or "
+                        "LLM_FALLBACK_API_KEY for the fallback provider).",
+                    )
+                logger.info("Skipping %s provider: no API key configured", config.name)
                 continue
-            provider_client = _create_client(settings, provider)
+            provider_client = _create_http_client(config, settings)
+            created_client = True
 
         if index > 0:
             attempted_fallback = True
-            logger.warning("Trying fallback AI provider: %s", provider)
+            logger.warning("Trying fallback LLM provider (%s)", config.name)
 
         try:
-            result = _run_provider(provider, provider_client, messages, settings, selected)
+            result = _run_provider(config, provider_client, messages, settings, selected)
         except LLMServiceError as exc:
             if first_error is None:
                 first_error = exc
             logger.warning(
-                "Provider %s failed (status=%s); trying next provider if available",
-                provider,
+                "%s provider failed (status=%s); trying next provider if available",
+                config.name,
                 exc.status_code,
             )
             continue
+        finally:
+            if created_client:
+                provider_client.close()
 
         result.sections = selected
         result.truncated = jd_truncated or resume_truncated
         result.warnings = warnings
-        if provider != primary:
-            logger.info("Fallback AI provider succeeded: %s", provider)
+        if index > 0:
+            logger.info("Fallback LLM provider succeeded (%s)", config.name)
         return result
 
     if attempted_fallback:
         raise LLMServiceError(
-            502, "All AI providers are temporarily unavailable. Please try again shortly."
+            502, "All configured AI providers are temporarily unavailable. Please try again shortly."
         )
     if first_error is not None:
         raise first_error
     raise LLMServiceError(
-        503, "No AI provider is configured. Add GEMINI_API_KEY or GROQ_API_KEY."
+        503, "No AI provider is configured. Set LLM_API_KEY and LLM_BASE_URL."
     )
