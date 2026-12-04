@@ -29,7 +29,9 @@ export function ResultView({
   const [tab, setTab] = useState<"resume" | "diff">("resume");
   const resume = result.customized_resume;
   const band = scoreBand(result.match_score);
-  const original = result.original_resume;
+  const originalSummary = result.original_summary ?? "";
+  const originalExperience = result.original_experience ?? [];
+  const hasOriginal = Boolean(originalSummary.trim() || originalExperience.length);
   const warnings = result.warnings ?? [];
 
   return (
@@ -183,8 +185,8 @@ export function ResultView({
               <button
                 type="button"
                 onClick={() => setTab("diff")}
-                disabled={!original}
-                title={!original ? "The original structure wasn't returned for this run." : undefined}
+                disabled={!hasOriginal}
+                title={!hasOriginal ? "The original summary wasn't returned for this run." : undefined}
                 className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[11px] font-semibold transition-all duration-200 disabled:cursor-not-allowed disabled:opacity-40 ${
                   tab === "diff" ? "bg-ink text-cream shadow-sm" : "text-ink-muted hover:text-ink"
                 }`}
@@ -202,8 +204,12 @@ export function ResultView({
             </p>
           </div>
 
-          {tab === "diff" && original ? (
-            <DiffView original={original} tailored={resume} />
+          {tab === "diff" && hasOriginal ? (
+            <DiffView
+              originalSummary={originalSummary}
+              originalExperience={originalExperience}
+              tailored={resume}
+            />
           ) : (
             <ResumePreview resume={resume} />
           )}

@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from app.config import Settings
-from app.schemas import CustomizeResponse
+from app.schemas import CustomizeResponse, LLMOutput
 from app.services import llm_service
 
 VALID_PAYLOAD: dict[str, Any] = {
@@ -30,6 +30,16 @@ VALID_PAYLOAD: dict[str, Any] = {
         "projects": [],
         "certifications": [],
     },
+    "original_summary": "Backend engineer with six years of experience.",
+    "original_skills": ["Python", "FastAPI"],
+    "original_experience": [
+        {
+            "title": "Backend Engineer",
+            "company": "Acme",
+            "dates": "2021 - Present",
+            "bullets": ["Built a payments API used by 40,000 customers."],
+        }
+    ],
     "matched_skills": ["Python", "FastAPI"],
     "missing_keywords": ["Kubernetes"],
     "changes_summary": ["Repositioned the summary around payments."],
@@ -55,6 +65,20 @@ def fake_client(*responses: str) -> SimpleNamespace:
     return SimpleNamespace(chat=SimpleNamespace(completions=completions))
 
 
+class FakeGeminiModels:
+    def __init__(self, responses: list[str]) -> None:
+        self.responses = iter(responses)
+        self.calls: list[dict[str, Any]] = []
+
+    def generate_content(self, **kwargs: Any) -> SimpleNamespace:
+        self.calls.append(kwargs)
+        return SimpleNamespace(text=next(self.responses))
+
+
+def fake_gemini_client(*responses: str) -> SimpleNamespace:
+    return SimpleNamespace(models=FakeGeminiModels(list(responses)))
+
+
 def test_extract_json_handles_code_fences_and_prose() -> None:
     import json
 
@@ -70,7 +94,7 @@ def test_repair_retry_succeeds_after_invalid_json() -> None:
         "A" * 150,
         "B" * 150,
         ["summary", "skills", "experience"],
-        settings=Settings(groq_api_key="test"),
+        settings=Settings(llm_provider="groq", groq_api_key="test"),
         client=client,  # type: ignore[arg-type]
     )
 
@@ -88,7 +112,7 @@ def test_repair_failure_returns_friendly_502() -> None:
             "A" * 150,
             "B" * 150,
             ["summary"],
-            settings=Settings(groq_api_key="test"),
+            settings=Settings(llm_provider="groq", groq_api_key="test"),
             client=client,  # type: ignore[arg-type]
         )
 
@@ -103,17 +127,63 @@ def test_missing_api_key_returns_503() -> None:
             "A" * 150,
             "B" * 150,
             ["summary"],
-            settings=Settings(groq_api_key=""),
+            settings=Settings(llm_provider="groq", groq_api_key=""),
         )
     assert exc_info.value.status_code == 503
     assert "GROQ_API_KEY" in exc_info.value.message
+
+
+def test_missing_gemini_key_returns_503() -> None:
+    with pytest.raises(llm_service.LLMServiceError) as exc_info:
+        llm_service.customize_resume(
+            "A" * 150,
+            "B" * 150,
+            ["summary"],
+            settings=Settings(llm_provider="gemini", gemini_api_key=""),
+        )
+    assert exc_info.value.status_code == 503
+    assert "GEMINI_API_KEY" in exc_info.value.message
+
+
+def test_provider_is_dynamic() -> None:
+    assert Settings(llm_provider="", gemini_api_key="g", groq_api_key="r").provider == "gemini"
+    assert Settings(llm_provider="groq", gemini_api_key="g", groq_api_key="r").provider == "groq"
+    assert Settings(llm_provider="", gemini_api_key="", groq_api_key="r").provider == "groq"
+
+
+def test_gemini_uses_json_schema_and_returns_result() -> None:
+    import json
+
+    client = fake_gemini_client(json.dumps(VALID_PAYLOAD))
+    settings = Settings(
+        llm_provider="gemini",
+        gemini_api_key="test",
+        gemini_model="gemini-3.5-flash",
+    )
+    result = llm_service.customize_resume(
+        "A" * 150,
+        "B" * 150,
+        ["summary"],
+        settings=settings,
+        client=client,  # type: ignore[arg-type]
+    )
+
+    assert result.match_score == 82
+    assert result.original_summary.startswith("Backend engineer")
+    assert len(client.models.calls) == 1
+    request = client.models.calls[0]
+    assert request["model"] == "gemini-3.5-flash"
+    assert request["config"].response_mime_type == "application/json"
+    assert request["config"].response_schema is LLMOutput
 
 
 def test_truncation_is_reported() -> None:
     import json
 
     client = fake_client(json.dumps(VALID_PAYLOAD))
-    settings = Settings(groq_api_key="test", max_jd_chars=120, max_resume_chars=120)
+    settings = Settings(
+        llm_provider="groq", groq_api_key="test", max_jd_chars=120, max_resume_chars=120
+    )
     result = llm_service.customize_resume(
         "A" * 500,
         "B" * 500,
@@ -125,6 +195,49 @@ def test_truncation_is_reported() -> None:
     assert result.truncated is True
     assert len(result.warnings) == 2
     assert "120" in result.warnings[0]
+
+
+def test_missing_diff_fields_triggers_repair() -> None:
+    import json
+
+    incomplete = copy.deepcopy(VALID_PAYLOAD)
+    del incomplete["original_skills"]
+    client = fake_client(json.dumps(incomplete), json.dumps(VALID_PAYLOAD))
+    result = llm_service.customize_resume(
+        "A" * 150,
+        "B" * 150,
+        ["summary", "skills", "experience"],
+        settings=Settings(llm_provider="groq", groq_api_key="test"),
+        client=client,  # type: ignore[arg-type]
+    )
+
+    assert result.match_score == 82
+    assert len(client.chat.completions.calls) == 2
+
+
+def test_unselected_sections_are_enforced() -> None:
+    import json
+
+    payload = copy.deepcopy(VALID_PAYLOAD)
+    payload["customized_resume"]["summary"] = "Changed summary that should survive."
+    payload["customized_resume"]["skills"] = ["Invented skill"]
+    payload["customized_resume"]["experience"][0]["bullets"] = ["Changed bullet"]
+    payload["original_summary"] = "Faithful original summary."
+
+    client = fake_client(json.dumps(payload))
+    result = llm_service.customize_resume(
+        "A" * 150,
+        "B" * 150,
+        ["summary"],
+        settings=Settings(llm_provider="groq", groq_api_key="test"),
+        client=client,  # type: ignore[arg-type]
+    )
+
+    assert result.customized_resume.summary == "Changed summary that should survive."
+    assert result.customized_resume.skills == ["Python", "FastAPI"]
+    assert result.customized_resume.experience[0].bullets == [
+        "Built a payments API used by 40,000 customers."
+    ]
 
 
 def test_match_score_is_clamped_and_coerced() -> None:

@@ -1,7 +1,7 @@
 "use client";
 
 import { diffWords, pairBullets, type DiffToken } from "@/lib/diff";
-import type { ResumeData } from "@/lib/types";
+import type { ExperienceItem, ResumeData } from "@/lib/types";
 
 function DiffText({ original, updated }: { original: string; updated: string }) {
   const tokens = diffWords(original, updated);
@@ -44,8 +44,14 @@ function LegendDot({ className, label }: { className: string; label: string }) {
   );
 }
 
-export function DiffView({ original, tailored }: { original: ResumeData; tailored: ResumeData }) {
-  const originalRoles = original.experience ?? [];
+interface DiffViewProps {
+  originalSummary: string;
+  originalExperience: ExperienceItem[];
+  tailored: ResumeData;
+}
+
+export function DiffView({ originalSummary, originalExperience, tailored }: DiffViewProps) {
+  const originalRoles = originalExperience ?? [];
   const tailoredRoles = tailored.experience ?? [];
   const roleCount = Math.max(originalRoles.length, tailoredRoles.length);
   const roles = Array.from({ length: roleCount }, (_, index) => ({
@@ -68,13 +74,13 @@ export function DiffView({ original, tailored }: { original: ResumeData; tailore
         </div>
       </div>
 
-      {original.summary || tailored.summary ? (
+      {originalSummary || tailored.summary ? (
         <section className="mb-7">
           <p className="mb-2 text-[10px] font-semibold uppercase tracking-[0.18em] text-ink-muted">
             Summary
           </p>
           <div className="rounded-xl border border-line bg-cream/50 p-3.5">
-            <DiffText original={original.summary ?? ""} updated={tailored.summary ?? ""} />
+            <DiffText original={originalSummary} updated={tailored.summary ?? ""} />
           </div>
         </section>
       ) : null}

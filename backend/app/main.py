@@ -17,6 +17,9 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
+# Provider SDKs are chatty at INFO level; keep production logs focused.
+for noisy_logger in ("google_genai", "httpx", "httpx2", "groq"):
+    logging.getLogger(noisy_logger).setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 settings = get_settings()

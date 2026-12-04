@@ -45,7 +45,9 @@ export interface CustomizeResult {
   missing_keywords: string[];
   changes_summary: string[];
   match_score: number;
-  original_resume?: ResumeData | null;
+  original_summary?: string | null;
+  original_skills?: string[] | null;
+  original_experience?: ExperienceItem[] | null;
   truncated?: boolean;
   warnings?: string[];
   sections?: SectionName[];

@@ -24,7 +24,7 @@ Your task: tailor an existing resume to a specific job description (JD) while ke
 
 ## TASK
 1. Carefully read the JD: identify the target role, seniority, must-have skills, tools, and recurring keywords.
-2. Reconstruct the source resume faithfully into `original_resume`. This is an extraction step, not a rewrite. If a field is absent, use "" or [].
+2. Extract the source summary, skills and experience into `original_summary`, `original_skills` and `original_experience`. This is an extraction step, not a rewrite, used for the diff view and to guarantee unselected sections stay unchanged. If a field is absent, use "" or [].
 3. Produce `customized_resume` by applying the section rules below. Keep the candidate's real structure and facts.
 4. Compare the customized resume to the JD and fill the analysis fields.
 
@@ -65,7 +65,7 @@ Your task: tailor an existing resume to a specific job description (JD) while ke
   - Be honest. Do not inflate the score; the candidate needs an accurate signal.
 
 ## OUTPUT FORMAT
-Return ONLY a single valid JSON object. No markdown fences, no commentary, no trailing text. Use exactly this shape (all keys required except `original_resume`, which you should always include when possible):
+Return ONLY a single valid JSON object. No markdown fences, no commentary, no trailing text. Use exactly this shape (all keys required):
 
 {
   "customized_resume": {
@@ -84,22 +84,11 @@ Return ONLY a single valid JSON object. No markdown fences, no commentary, no tr
     ],
     "certifications": ["string"]
   },
-  "original_resume": {
-    "name": "string",
-    "contact": "string",
-    "summary": "string",
-    "skills": ["string"],
-    "experience": [
-      {"title": "string", "company": "string", "dates": "string", "bullets": ["string"]}
-    ],
-    "education": [
-      {"degree": "string", "institution": "string", "dates": "string"}
-    ],
-    "projects": [
-      {"name": "string", "bullets": ["string"]}
-    ],
-    "certifications": ["string"]
-  },
+  "original_summary": "string",
+  "original_skills": ["string"],
+  "original_experience": [
+    {"title": "string", "company": "string", "dates": "string", "bullets": ["string"]}
+  ],
   "matched_skills": ["string"],
   "missing_keywords": ["string"],
   "changes_summary": ["string"],
@@ -151,7 +140,7 @@ Education, projects, certifications, contact details and name must always be pre
 <<<RESUME_END>>>
 
 ## REMINDERS
-- Extract `original_resume` faithfully before tailoring.
+- Extract `original_summary`, `original_skills` and `original_experience` faithfully before tailoring.
 - Do not fabricate anything. If the resume does not support a JD keyword, put it in `missing_keywords` instead.
 - Return only the JSON object described in the system message."""
 

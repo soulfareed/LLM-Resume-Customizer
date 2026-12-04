@@ -14,8 +14,9 @@ The editing is intentionally conservative: the LLM may reorder, rephrase, and em
 | Backend | Python 3.11+, FastAPI, Uvicorn, Pydantic v2 |
 | Resume parsing | `pdfplumber` (PDF), `python-docx` (DOCX) |
 | File generation | `reportlab` (PDF), `python-docx` (DOCX), plain text |
-| LLM | Groq API via the official `groq` Python SDK |
-| Model | `GROQ_MODEL`, default `llama-3.3-70b-versatile` |
+| LLM (default) | Google Gemini API via the official `google-genai` Python SDK |
+| Model | `GEMINI_MODEL`, default `gemini-3.5-flash` |
+| LLM (optional) | Groq via the official `groq` Python SDK, selected with `LLM_PROVIDER=groq` |
 | Config | `pydantic-settings` + `.env` |
 | Hosting | Vercel (frontend) + Render (backend) |
 
@@ -53,8 +54,8 @@ flowchart LR
     U[User] -->|browser| F["Next.js App Router<br/>Vercel"]
     F -->|"multipart: JD + PDF/DOCX"| B["FastAPI<br/>Render"]
     B --> P["parser.py<br/>pdfplumber / python-docx"]
-    B --> L["llm_service.py<br/>Groq SDK, JSON mode"]
-    L -->|"JD + resume + schema"| G["Groq API<br/>llama-3.3-70b-versatile"]
+    B --> L["llm_service.py<br/>Gemini / Groq provider"]
+    L -->|"JD + resume + JSON schema"| G["Gemini API<br/>gemini-3.5-flash"]
     G -->|"validated JSON"| L
     B --> E["exporter.py<br/>reportlab / python-docx / txt"]
     E -->|"PDF / DOCX / TXT attachment"| F
@@ -63,11 +64,11 @@ flowchart LR
 ```
 Browser
   └─ Next.js (UI, validation, diff)
-       ├─ POST /api/customize ──► FastAPI ──► parser ──► Groq ──► Pydantic validation
+       ├─ POST /api/customize ──► FastAPI ──► parser ──► Gemini/Groq ──► Pydantic validation
        └─ POST /api/export ─────► FastAPI ──► exporter ──► file download
 ```
 
-The LLM provider is isolated in `backend/app/services/llm_service.py`. Replacing Groq means changing that one module; routers and schemas stay unchanged.
+The provider is isolated in `backend/app/services/llm_service.py`. Set `LLM_PROVIDER=gemini` (default) or `LLM_PROVIDER=groq`; the model, version and key all come from environment variables, so switching providers does not touch the routers or frontend.
 
 ## Repository layout
 
@@ -81,7 +82,7 @@ The LLM provider is isolated in `backend/app/services/llm_service.py`. Replacing
 │   │   ├── routers/resume.py     # /api/customize and /api/export
 │   │   └── services/
 │   │       ├── parser.py         # PDF/DOCX text extraction + validation
-│   │       ├── llm_service.py    # Groq call, JSON parsing, retry, error mapping
+│   │       ├── llm_service.py    # Gemini/Groq calls, JSON parsing, retry, error mapping
 │   │       ├── prompts.py        # system/user/repair prompts
 │   │       └── exporter.py       # PDF/DOCX/TXT generation
 │   ├── tests/                    # pytest: parser, LLM repair, API, exporter
@@ -108,10 +109,11 @@ The system prompt (`backend/app/services/prompts.py`) is the core of the product
 3. **Targeted rewriting.** The summary is rewritten to 3–4 sentences for the role and seniority. Skills that match the JD move first. Experience bullets are reordered and rephrased with strong action verbs while keeping quantified results.
 4. **Honest gap analysis.** `missing_keywords` are suggestions only and are explicitly not inserted into the resume.
 5. **Consistent score.** `match_score` uses a stated 45/35/20 rubric: keyword coverage, experience relevance, skills overlap.
-6. **Strict output contract.** JSON mode (`response_format={"type": "json_object"}`), temperature `0.3`, and a schema in the prompt. Output is validated with Pydantic.
-7. **One repair retry.** If JSON parsing or schema validation fails, the bad response is sent back with a repair instruction once. A second failure returns a friendly HTTP 502.
-8. **Input caps.** The JD is capped at 12,000 characters and the resume at 16,000; the response includes `truncated` and human-readable `warnings`.
-9. **Safe errors.** Rate limits, timeouts, auth failures, bad requests, and connection failures are mapped to clear HTTP errors. Raw provider errors and stack traces never reach the client.
+6. **Strict output contract.** Gemini is called with `response_mime_type="application/json"` and a Pydantic `response_schema`, temperature `0.3`, and `thinking_level=MINIMAL` for latency. Groq uses JSON mode. Output is validated with Pydantic either way.
+7. **Section scoping is enforced.** The model extracts the source summary, skills and experience. After validation, any unselected section is overwritten with that source data — the UI promise does not rely on prompt compliance alone.
+8. **One repair retry.** If JSON parsing or schema validation fails, the bad response is sent back with a repair instruction once. A second failure returns a friendly HTTP 502.
+9. **Input caps.** The JD is capped at 12,000 characters and the resume at 16,000; the response includes `truncated` and human-readable `warnings`.
+10. **Safe errors.** Rate limits, timeouts, auth failures, bad requests, and connection failures are mapped to clear HTTP errors. Raw provider errors and stack traces never reach the client.
 
 ## API
 
@@ -160,14 +162,23 @@ Response `200`:
   "missing_keywords": ["Kubernetes", "PCI compliance"],
   "changes_summary": ["Repositioned the summary around payments reliability."],
   "match_score": 86,
-  "original_resume": { "...same shape, extracted from the source..." },
+  "original_summary": "Backend engineer with six years of experience...",
+  "original_skills": ["Python", "FastAPI", "PostgreSQL"],
+  "original_experience": [
+    {
+      "title": "Senior Backend Engineer",
+      "company": "Northstar Payments",
+      "dates": "2022 - Present",
+      "bullets": ["Led the redesign of the payments API..."]
+    }
+  ],
   "truncated": false,
   "warnings": [],
   "sections": ["summary", "skills", "experience"]
 }
 ```
 
-`original_resume`, `truncated`, `warnings`, and `sections` are optional metadata for the UI. `original_resume` powers the diff view.
+`original_*`, `truncated`, `warnings`, and `sections` are metadata generated after the LLM call. The `original_*` fields power the diff view and guarantee that unselected sections are copied verbatim.
 
 Curl example:
 
@@ -199,9 +210,9 @@ JSON body:
 | `413` | File exceeds 5 MB |
 | `415` | Unsupported file type |
 | `422` | Unreadable/scanned/too-short resume; invalid request body |
-| `429` | Groq rate limit |
+| `429` | Gemini or Groq rate limit |
 | `502` | Unreadable LLM output after repair, provider failure |
-| `503` | Missing/invalid Groq credentials |
+| `503` | Missing/invalid AI credentials, unavailable model, invalid provider |
 | `504` | LLM timeout |
 | `500` | Unexpected server error (generic message only) |
 
@@ -211,7 +222,7 @@ JSON body:
 
 - Python 3.11+
 - Node.js 20+ and npm
-- A Groq API key from <https://console.groq.com/keys>
+- A Gemini API key from <https://aistudio.google.com/apikey> (or a Groq key if you prefer the optional provider)
 
 ### Backend
 
@@ -222,7 +233,7 @@ source .venv/bin/activate            # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 
 cp .env.example .env
-# Open .env and set GROQ_API_KEY
+# Open .env and set GEMINI_API_KEY
 
 uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
@@ -251,9 +262,16 @@ If port 3000 is already in use, Next.js will start on 3001. Add `http://localhos
 Backend (`backend/.env`):
 
 ```dotenv
-GROQ_API_KEY=your_groq_api_key_here
-GROQ_MODEL=llama-3.3-70b-versatile
+LLM_PROVIDER=gemini
+GEMINI_API_KEY=your_gemini_api_key_here
+GEMINI_MODEL=gemini-3.5-flash
+GEMINI_API_VERSION=v1beta
+GEMINI_THINKING_LEVEL=MINIMAL
 ALLOWED_ORIGINS=http://localhost:3000,http://localhost:3001
+
+# Optional alternative provider
+GROQ_API_KEY=
+GROQ_MODEL=llama-3.3-70b-versatile
 ```
 
 Frontend (`frontend/.env.local`):
@@ -291,8 +309,10 @@ Option A — Blueprint (recommended):
 1. Push the repository to GitHub.
 2. In Render, choose **New → Blueprint** and select the repo. `render.yaml` configures a Python web service with root directory `backend`.
 3. Set the secret env vars:
-   - `GROQ_API_KEY` — your key.
+   - `GEMINI_API_KEY` — your key.
    - `ALLOWED_ORIGINS` — the deployed frontend origin, e.g. `https://tailor-resume.vercel.app` (comma-separated, no trailing slash).
+
+`render.yaml` also pins `LLM_PROVIDER=gemini`, `GEMINI_MODEL=gemini-3.5-flash`, `GEMINI_API_VERSION=v1beta`, and `GEMINI_THINKING_LEVEL=MINIMAL`. Change those values to switch models without code changes.
 4. Deploy and confirm `https://<service>.onrender.com/health` returns `{"status":"ok"}`.
 
 Option B — manual web service:
@@ -329,15 +349,16 @@ Option B — manual web service:
 
 - **Scanned/image-only PDFs are unsupported.** There is no OCR. The API returns a clear message asking for a text-based PDF or DOCX.
 - **Exports are regenerated, not pixel-perfect copies.** The tailored content is laid out in a clean, consistent template. Complex original designs, columns, icons, and fonts are not preserved.
-- **No persistence or accounts.** Resume text lives in memory for the request and is not stored. The parsed text is sent to Groq for processing, so Groq's data policy applies.
+- **No persistence or accounts.** Resume text lives in memory for the request and is not stored. The parsed text is sent to Google Gemini (or Groq if selected) for processing, so that provider's data policy applies.
 - **LLM guardrails are strong but not a guarantee.** The prompt forbids fabrication and the UI shows a diff, but the candidate must review every claim before sending.
 - **Input caps.** JD 12,000 chars; resume 16,000 chars. Longer inputs are truncated and the response includes a warning.
-- **Free-tier realities.** Render free instances cold-start after inactivity (the first request can take 30–60s), and Groq free-tier rate limits can return HTTP 429.
+- **Free-tier realities.** Render free instances cold-start after inactivity (the first request can take 30–60s), and Gemini/Groq free-tier rate limits can return HTTP 429. Live Gemini calls in this project typically complete in 4–6 seconds with `gemini-3.5-flash` and `MINIMAL` thinking.
 - **One result at a time.** Re-tailoring replaces the current result; there is no saved history or version comparison.
 - **Diff is word-level, not semantic.** It is intentionally a small custom implementation. Heavily rewritten prose can look busy even when the meaning is preserved.
 - **No streaming.** The endpoint returns one validated JSON object after the LLM finishes; this keeps validation and the repair retry simple.
 - **English-centric prompt.** The app works best with English resumes and JDs.
-- **No rate limiting at the app layer.** Public deployments rely on Groq quotas; add a gateway or rate limiter if the URL is widely shared.
+- **No rate limiting at the app layer.** Public deployments rely on Gemini/Groq quotas; add a gateway or rate limiter if the URL is widely shared.
+- **Model names change.** `gemini-3.5-flash` is the tested default. If Google retires it, switch `GEMINI_MODEL`; if the replacement does not support `MINIMAL` thinking, change `GEMINI_THINKING_LEVEL` too.
 - **No cover letter, ATS score, or multiple versions.** These were explicitly left out to keep the core flow clean.
 
 ## Pre-submission checklist
@@ -347,7 +368,8 @@ Option B — manual web service:
 - [ ] Backend tests pass (`pytest -q`).
 - [ ] Frontend typecheck and production build pass.
 - [ ] Live Render `/health` returns `{"status":"ok"}`.
-- [ ] Vercel URL loads and can complete a real customization with a real Groq key.
+- [ ] Vercel URL loads and can complete a real customization with a real Gemini key.
+- [ ] Any API key that was shared or exposed has been rotated/restricted.
 - [ ] `ALLOWED_ORIGINS` exactly matches the Vercel origin; no CORS errors in the browser console.
 - [ ] PDF, DOCX, and TXT downloads all open correctly.
 - [ ] README screenshots and deployment steps are current.

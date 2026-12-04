@@ -35,7 +35,7 @@ export function LoadingState() {
         <div className="min-w-0 flex-1">
           <p className="text-[12.5px] font-semibold text-ink">{MESSAGES[index]}</p>
           <p className="mt-0.5 text-[11px] text-ink-muted">
-            This usually takes 10–20 seconds. Please keep this tab open.
+            This usually takes 5–15 seconds. Please keep this tab open.
           </p>
         </div>
         <div className="hidden items-center gap-1 sm:flex" aria-hidden="true">

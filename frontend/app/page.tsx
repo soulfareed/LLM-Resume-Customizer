@@ -324,7 +324,7 @@ export default function HomePage() {
               <SparklesIcon className="h-3 w-3" />
             </span>
             <span className="font-serif text-sm tracking-tight text-ink">Tailor</span>
-            <span className="text-[10px] text-ink-faint">Next.js · FastAPI · Groq</span>
+            <span className="text-[10px] text-ink-faint">Next.js · FastAPI · AI</span>
           </div>
           <p className="text-[10.5px] text-ink-muted">
             Built for honest applications. Your resume is not retained.
