@@ -16,7 +16,8 @@ class Settings(BaseSettings):
 
     # Gemini (default provider)
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-3.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_fallback_models: str = "gemini-flash-lite-latest,gemini-3.1-flash-lite"
     gemini_api_version: str = "v1beta"
     gemini_thinking_level: str = "MINIMAL"
 

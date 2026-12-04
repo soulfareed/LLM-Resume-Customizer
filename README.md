@@ -15,7 +15,7 @@ The editing is intentionally conservative: the LLM may reorder, rephrase, and em
 | Resume parsing | `pdfplumber` (PDF), `python-docx` (DOCX) |
 | File generation | `reportlab` (PDF), `python-docx` (DOCX), plain text |
 | LLM (default) | Google Gemini API via the official `google-genai` Python SDK |
-| Model | `GEMINI_MODEL`, default `gemini-3.5-flash` |
+| Model | `GEMINI_MODEL`, default `gemini-3.5-flash-lite`, with automatic fallbacks |
 | LLM (optional) | Groq via the official `groq` Python SDK, selected with `LLM_PROVIDER=groq` |
 | Config | `pydantic-settings` + `.env` |
 | Hosting | Vercel (frontend) + Render (backend) |
@@ -55,7 +55,7 @@ flowchart LR
     F -->|"multipart: JD + PDF/DOCX"| B["FastAPI<br/>Render"]
     B --> P["parser.py<br/>pdfplumber / python-docx"]
     B --> L["llm_service.py<br/>Gemini / Groq provider"]
-    L -->|"JD + resume + JSON schema"| G["Gemini API<br/>gemini-3.5-flash"]
+    L -->|"JD + resume + JSON schema"| G["Gemini API<br/>gemini-3.5-flash-lite"]
     G -->|"validated JSON"| L
     B --> E["exporter.py<br/>reportlab / python-docx / txt"]
     E -->|"PDF / DOCX / TXT attachment"| F
@@ -110,10 +110,11 @@ The system prompt (`backend/app/services/prompts.py`) is the core of the product
 4. **Honest gap analysis.** `missing_keywords` are suggestions only and are explicitly not inserted into the resume.
 5. **Consistent score.** `match_score` uses a stated 45/35/20 rubric: keyword coverage, experience relevance, skills overlap.
 6. **Strict output contract.** Gemini is called with `response_mime_type="application/json"` and a Pydantic `response_schema`, temperature `0.3`, and `thinking_level=MINIMAL` for latency. Groq uses JSON mode. Output is validated with Pydantic either way.
-7. **Section scoping is enforced.** The model extracts the source summary, skills and experience. After validation, any unselected section is overwritten with that source data — the UI promise does not rely on prompt compliance alone.
-8. **One repair retry.** If JSON parsing or schema validation fails, the bad response is sent back with a repair instruction once. A second failure returns a friendly HTTP 502.
-9. **Input caps.** The JD is capped at 12,000 characters and the resume at 16,000; the response includes `truncated` and human-readable `warnings`.
-10. **Safe errors.** Rate limits, timeouts, auth failures, bad requests, and connection failures are mapped to clear HTTP errors. Raw provider errors and stack traces never reach the client.
+7. **Automatic model fallback.** If the primary Gemini model is rate-limited (429) or overloaded (5xx/404), the backend tries the models in `GEMINI_FALLBACK_MODELS` before surfacing an error. This is what keeps the app usable on free-tier quota.
+8. **Section scoping is enforced.** The model extracts the source summary, skills and experience. After validation, any unselected section is overwritten with that source data — the UI promise does not rely on prompt compliance alone.
+9. **One repair retry.** If JSON parsing or schema validation fails, the bad response is sent back with a repair instruction once. A second failure returns a friendly HTTP 502.
+10. **Input caps.** The JD is capped at 12,000 characters and the resume at 16,000; the response includes `truncated` and human-readable `warnings`.
+11. **Safe errors.** Rate limits, timeouts, auth failures, bad requests, and connection failures are mapped to clear HTTP errors. Raw provider errors and stack traces never reach the client.
 
 ## API
 
@@ -264,7 +265,8 @@ Backend (`backend/.env`):
 ```dotenv
 LLM_PROVIDER=gemini
 GEMINI_API_KEY=your_gemini_api_key_here
-GEMINI_MODEL=gemini-3.5-flash
+GEMINI_MODEL=gemini-3.5-flash-lite
+GEMINI_FALLBACK_MODELS=gemini-flash-lite-latest,gemini-3.1-flash-lite
 GEMINI_API_VERSION=v1beta
 GEMINI_THINKING_LEVEL=MINIMAL
 ALLOWED_ORIGINS=http://localhost:3000,http://localhost:3001
@@ -312,7 +314,7 @@ Option A — Blueprint (recommended):
    - `GEMINI_API_KEY` — your key.
    - `ALLOWED_ORIGINS` — the deployed frontend origin, e.g. `https://tailor-resume.vercel.app` (comma-separated, no trailing slash).
 
-`render.yaml` also pins `LLM_PROVIDER=gemini`, `GEMINI_MODEL=gemini-3.5-flash`, `GEMINI_API_VERSION=v1beta`, and `GEMINI_THINKING_LEVEL=MINIMAL`. Change those values to switch models without code changes.
+`render.yaml` also pins `LLM_PROVIDER=gemini`, `GEMINI_MODEL=gemini-3.5-flash-lite`, the fallback list, `GEMINI_API_VERSION=v1beta`, and `GEMINI_THINKING_LEVEL=MINIMAL`. Change those values to switch models without code changes.
 4. Deploy and confirm `https://<service>.onrender.com/health` returns `{"status":"ok"}`.
 
 Option B — manual web service:
@@ -352,13 +354,13 @@ Option B — manual web service:
 - **No persistence or accounts.** Resume text lives in memory for the request and is not stored. The parsed text is sent to Google Gemini (or Groq if selected) for processing, so that provider's data policy applies.
 - **LLM guardrails are strong but not a guarantee.** The prompt forbids fabrication and the UI shows a diff, but the candidate must review every claim before sending.
 - **Input caps.** JD 12,000 chars; resume 16,000 chars. Longer inputs are truncated and the response includes a warning.
-- **Free-tier realities.** Render free instances cold-start after inactivity (the first request can take 30–60s), and Gemini/Groq free-tier rate limits can return HTTP 429. Live Gemini calls in this project typically complete in 4–6 seconds with `gemini-3.5-flash` and `MINIMAL` thinking.
+- **Free-tier realities.** Render free instances cold-start after inactivity (the first request can take 30–60s), and Gemini/Groq free-tier rate limits can return HTTP 429. The default Flash-Lite model usually completes in 3–5 seconds; the backend then tries the fallback models if the primary quota is exhausted. `gemini-3.5-flash` has a much smaller free quota and can return 429 on a busy day.
 - **One result at a time.** Re-tailoring replaces the current result; there is no saved history or version comparison.
 - **Diff is word-level, not semantic.** It is intentionally a small custom implementation. Heavily rewritten prose can look busy even when the meaning is preserved.
 - **No streaming.** The endpoint returns one validated JSON object after the LLM finishes; this keeps validation and the repair retry simple.
 - **English-centric prompt.** The app works best with English resumes and JDs.
 - **No rate limiting at the app layer.** Public deployments rely on Gemini/Groq quotas; add a gateway or rate limiter if the URL is widely shared.
-- **Model names change.** `gemini-3.5-flash` is the tested default. If Google retires it, switch `GEMINI_MODEL`; if the replacement does not support `MINIMAL` thinking, change `GEMINI_THINKING_LEVEL` too.
+- **Model names and quotas change.** `gemini-3.5-flash-lite` is the tested default. If Google retires it, switch `GEMINI_MODEL` and `GEMINI_FALLBACK_MODELS`; if a replacement does not support `MINIMAL` thinking, change `GEMINI_THINKING_LEVEL` too.
 - **No cover letter, ATS score, or multiple versions.** These were explicitly left out to keep the core flow clean.
 
 ## Pre-submission checklist

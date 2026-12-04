@@ -215,6 +215,47 @@ def test_missing_diff_fields_triggers_repair() -> None:
     assert len(client.chat.completions.calls) == 2
 
 
+def test_gemini_falls_back_when_primary_is_out_of_quota() -> None:
+    import json
+
+    class FallbackModels:
+        def __init__(self) -> None:
+            self.models: list[str] = []
+
+        def generate_content(self, **kwargs: Any) -> SimpleNamespace:
+            self.models.append(kwargs["model"])
+            if kwargs["model"] == "primary-model":
+                raise llm_service.genai_errors.APIError(
+                    429,
+                    {
+                        "error": {
+                            "code": 429,
+                            "message": "quota exceeded",
+                            "status": "RESOURCE_EXHAUSTED",
+                        }
+                    },
+                )
+            return SimpleNamespace(text=json.dumps(VALID_PAYLOAD))
+
+    client = SimpleNamespace(models=FallbackModels())
+    settings = Settings(
+        llm_provider="gemini",
+        gemini_api_key="test",
+        gemini_model="primary-model",
+        gemini_fallback_models="fallback-model,another-model",
+    )
+    result = llm_service.customize_resume(
+        "A" * 150,
+        "B" * 150,
+        ["summary", "skills", "experience"],
+        settings=settings,
+        client=client,  # type: ignore[arg-type]
+    )
+
+    assert result.match_score == 82
+    assert client.models.models == ["primary-model", "fallback-model"]
+
+
 def test_unselected_sections_are_enforced() -> None:
     import json
 

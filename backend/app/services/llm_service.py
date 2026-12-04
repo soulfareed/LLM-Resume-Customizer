@@ -121,6 +121,16 @@ def _create_client(settings: Settings, provider: str) -> ProviderClient:
     return Groq(api_key=settings.groq_api_key, timeout=settings.llm_timeout_seconds)
 
 
+def _gemini_models(settings: Settings) -> list[str]:
+    """Primary model first, then optional comma-separated fallbacks."""
+    models: list[str] = []
+    for raw in [settings.gemini_model, *settings.gemini_fallback_models.split(",")]:
+        model = raw.strip()
+        if model and model not in models:
+            models.append(model)
+    return models
+
+
 def _gemini_completion(
     client: genai.Client,
     messages: list[Message],
@@ -143,22 +153,39 @@ def _gemini_completion(
         if settings.gemini_thinking_level.strip()
         else None
     )
-    response = client.models.generate_content(
-        model=settings.gemini_model,
-        contents=contents,
-        config=genai_types.GenerateContentConfig(
-            system_instruction=system_instruction,
-            temperature=temperature,
-            max_output_tokens=settings.llm_max_tokens,
-            response_mime_type="application/json",
-            response_schema=LLMOutput,
-            thinking_config=thinking_config,
-        ),
+    config = genai_types.GenerateContentConfig(
+        system_instruction=system_instruction,
+        temperature=temperature,
+        max_output_tokens=settings.llm_max_tokens,
+        response_mime_type="application/json",
+        response_schema=LLMOutput,
+        thinking_config=thinking_config,
     )
-    text = response.text or ""
-    if not text.strip():
-        raise ValueError("The model returned an empty response.")
-    return text
+
+    models = _gemini_models(settings)
+    for index, model in enumerate(models):
+        try:
+            response = client.models.generate_content(
+                model=model, contents=contents, config=config
+            )
+        except genai_errors.APIError as exc:
+            # Retry a different model when this one is exhausted/unavailable.
+            retryable = {404, 429, 500, 502, 503}
+            if exc.code in retryable and index < len(models) - 1:
+                logger.warning(
+                    "Gemini model %s unavailable (%s); trying fallback", model, exc.code
+                )
+                continue
+            raise
+
+        text = response.text or ""
+        if not text.strip():
+            raise ValueError("The model returned an empty response.")
+        if model != settings.gemini_model:
+            logger.info("Gemini fallback model used: %s", model)
+        return text
+
+    raise ValueError("No Gemini model was available.")
 
 
 def _groq_completion(
@@ -239,6 +266,8 @@ def _map_gemini_error(exc: Exception) -> LLMServiceError:
                 503,
                 "The configured AI model isn't available. Check GEMINI_MODEL in the backend environment.",
             )
+        if code == 504:
+            return LLMServiceError(504, "The AI took too long to respond. Please try again.")
         if code in (400, 422):
             return LLMServiceError(
                 502,
