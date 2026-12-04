@@ -24,6 +24,7 @@ from groq import (
     BadRequestError,
     Groq,
     InternalServerError,
+    NotFoundError,
     RateLimitError,
 )
 from pydantic import ValidationError
@@ -35,8 +36,8 @@ from app.services.prompts import SYSTEM_PROMPT, build_repair_prompt, build_user_
 logger = logging.getLogger(__name__)
 
 Message = dict[str, str]
-ProviderClient = Groq | genai.Client
-SUPPORTED_PROVIDERS = {"gemini", "groq"}
+ProviderClient = Groq | genai.Client | httpx.Client
+SUPPORTED_PROVIDERS = {"openrouter", "gemini", "groq"}
 
 
 class LLMServiceError(Exception):
@@ -94,6 +95,21 @@ def _validate_provider(settings: Settings) -> str:
 
 
 def _create_client(settings: Settings, provider: str) -> ProviderClient:
+    if provider == "openrouter":
+        key = settings.openrouter_api_key.strip()
+        if not key:
+            raise LLMServiceError(
+                503, "The AI service isn't configured yet. Add OPENROUTER_API_KEY."
+            )
+        headers = {
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+            "X-Title": "Resume Customizer",
+        }
+        if settings.openrouter_referer.strip():
+            headers["HTTP-Referer"] = settings.openrouter_referer.strip()
+        return httpx.Client(timeout=settings.llm_timeout_seconds, headers=headers)
+
     if provider == "gemini":
         if not settings.gemini_api_key.strip():
             raise LLMServiceError(
@@ -209,6 +225,34 @@ def _groq_completion(
     return content
 
 
+def _openrouter_completion(
+    client: httpx.Client,
+    messages: list[Message],
+    settings: Settings,
+    temperature: float,
+) -> str:
+    """Call OpenRouter's OpenAI-compatible chat completions endpoint."""
+    response = client.post(
+        f"{settings.openrouter_base_url.rstrip('/')}/chat/completions",
+        json={
+            "model": settings.openrouter_model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": settings.llm_max_tokens,
+            "stream": False,
+        },
+    )
+    response.raise_for_status()
+    payload = response.json()
+    try:
+        content = payload["choices"][0]["message"]["content"] or ""
+    except (KeyError, IndexError, TypeError) as exc:
+        raise ValueError("The model returned an unexpected response shape.") from exc
+    if not content.strip():
+        raise ValueError("The model returned an empty response.")
+    return content
+
+
 def _request_completion(
     client: ProviderClient,
     messages: list[Message],
@@ -219,6 +263,10 @@ def _request_completion(
 ) -> str:
     """Make one completion call using the selected provider."""
     resolved_temperature = settings.llm_temperature if temperature is None else temperature
+    if provider == "openrouter":
+        return _openrouter_completion(
+            cast(httpx.Client, client), messages, settings, resolved_temperature
+        )
     if provider == "gemini":
         return _gemini_completion(
             cast(genai.Client, client), messages, settings, resolved_temperature
@@ -292,6 +340,11 @@ def _map_groq_error(exc: Exception) -> LLMServiceError:
         return LLMServiceError(
             502, "We couldn't reach the AI service. Please check your connection and try again."
         )
+    if isinstance(exc, NotFoundError):
+        return LLMServiceError(
+            503,
+            "The configured Groq model isn't available. Check GROQ_MODEL in the backend environment.",
+        )
     if isinstance(exc, BadRequestError):
         return LLMServiceError(
             502, "The AI service rejected the request. Please shorten the inputs and try again."
@@ -301,9 +354,49 @@ def _map_groq_error(exc: Exception) -> LLMServiceError:
     return LLMServiceError(502, "The AI service returned an unexpected response. Please try again.")
 
 
+def _map_openrouter_error(exc: Exception) -> LLMServiceError:
+    if isinstance(exc, httpx.TimeoutException):
+        return LLMServiceError(504, "The AI took too long to respond. Please try again.")
+    if isinstance(exc, httpx.NetworkError):
+        return LLMServiceError(
+            502, "We couldn't reach the AI service. Please check your connection and try again."
+        )
+    if isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+        if code == 429:
+            return LLMServiceError(
+                429, "The AI service is busy right now. Please wait a moment and try again."
+            )
+        if code in (401, 403):
+            return LLMServiceError(
+                503,
+                "OpenRouter rejected its credentials or the model is not available to this key.",
+            )
+        if code == 404:
+            return LLMServiceError(
+                503,
+                "The configured OpenRouter model isn't available. Check OPENROUTER_MODEL.",
+            )
+        if code in (400, 422):
+            return LLMServiceError(
+                502,
+                "OpenRouter rejected the request. Check the configured free model and try again.",
+            )
+        if code >= 500:
+            return LLMServiceError(502, "The AI service had a temporary problem. Please try again.")
+    return LLMServiceError(502, "The AI service returned an unexpected response. Please try again.")
+
+
 def _map_provider_error(exc: Exception, provider: str) -> LLMServiceError:
     """Translate SDK exceptions into safe HTTP errors. Never expose raw details."""
-    logger.warning("%s request failed: %s", provider, type(exc).__name__)
+    if isinstance(exc, httpx.HTTPStatusError):
+        logger.warning(
+            "%s request failed: HTTP %s", provider, exc.response.status_code
+        )
+    else:
+        logger.warning("%s request failed: %s", provider, type(exc).__name__)
+    if provider == "openrouter":
+        return _map_openrouter_error(exc)
     if provider == "gemini":
         return _map_gemini_error(exc)
     return _map_groq_error(exc)
@@ -325,13 +418,19 @@ def _provider_chain(settings: Settings) -> list[str]:
 
 
 def _has_credentials(settings: Settings, provider: str) -> bool:
+    if provider == "openrouter":
+        return bool(settings.openrouter_api_key.strip())
     if provider == "gemini":
         return bool(settings.gemini_api_key.strip())
     return bool(settings.groq_api_key.strip())
 
 
 def _missing_key_error(provider: str) -> LLMServiceError:
-    key = "GEMINI_API_KEY" if provider == "gemini" else "GROQ_API_KEY"
+    key = {
+        "openrouter": "OPENROUTER_API_KEY",
+        "gemini": "GEMINI_API_KEY",
+        "groq": "GROQ_API_KEY",
+    }.get(provider, "OPENROUTER_API_KEY")
     return LLMServiceError(
         503,
         f"The AI service isn't configured yet. Add {key} to the backend environment.",

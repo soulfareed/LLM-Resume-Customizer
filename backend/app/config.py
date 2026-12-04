@@ -8,24 +8,27 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     """Runtime configuration. Every value can be overridden with an env var."""
 
-    # Provider selection: "gemini" or "groq". Empty means auto-detect from keys.
-    llm_provider: str = ""
-    # Comma-separated fallback providers. Groq is used if Gemini cannot answer.
-    llm_fallback_providers: str = "groq"
+    # OpenRouter is an OpenAI-compatible gateway to free/open-weight models.
+    llm_provider: str = "openrouter"
+    # Optional comma-separated fallback providers, once a second API is added.
+    llm_fallback_providers: str = ""
     llm_temperature: float = 0.3
     llm_max_tokens: int = 8_000
-    llm_timeout_seconds: float = 30.0
+    llm_timeout_seconds: float = 45.0
 
-    # Gemini (default provider)
+    openrouter_api_key: str = ""
+    openrouter_model: str = "google/gemma-4-31b-it:free"
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    openrouter_referer: str = ""
+
+    # Legacy providers are kept only as code paths, not used by default.
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.5-flash-lite"
     gemini_fallback_models: str = "gemini-flash-lite-latest,gemini-3.1-flash-lite"
     gemini_api_version: str = "v1beta"
     gemini_thinking_level: str = "MINIMAL"
-
-    # Groq (optional alternative provider)
     groq_api_key: str = ""
-    groq_model: str = "llama-3.3-70b-versatile"
+    groq_model: str = "openai/gpt-oss-120b"
 
     allowed_origins: str = "http://localhost:3000,http://localhost:3001"
     max_file_size_mb: int = 5
@@ -54,14 +57,18 @@ class Settings(BaseSettings):
         explicit = self.llm_provider.strip().lower()
         if explicit:
             return explicit
+        if self.openrouter_api_key.strip():
+            return "openrouter"
         if self.gemini_api_key.strip():
             return "gemini"
         if self.groq_api_key.strip():
             return "groq"
-        return "gemini"
+        return "openrouter"
 
     @property
     def model(self) -> str:
+        if self.provider == "openrouter":
+            return self.openrouter_model
         return self.gemini_model if self.provider == "gemini" else self.groq_model
 
 

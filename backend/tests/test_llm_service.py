@@ -146,9 +146,57 @@ def test_missing_gemini_key_returns_503() -> None:
 
 
 def test_provider_is_dynamic() -> None:
+    assert Settings(llm_provider="", openrouter_api_key="o", gemini_api_key="g").provider == "openrouter"
     assert Settings(llm_provider="", gemini_api_key="g", groq_api_key="r").provider == "gemini"
     assert Settings(llm_provider="groq", gemini_api_key="g", groq_api_key="r").provider == "groq"
     assert Settings(llm_provider="", gemini_api_key="", groq_api_key="r").provider == "groq"
+
+
+class FakeOpenRouterResponse:
+    def __init__(self, content: str) -> None:
+        self.status_code = 200
+        self._content = content
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self) -> dict[str, Any]:
+        return {"choices": [{"message": {"content": self._content}}]}
+
+
+class FakeOpenRouterClient:
+    def __init__(self, content: str) -> None:
+        self.response = FakeOpenRouterResponse(content)
+        self.calls: list[dict[str, Any]] = []
+
+    def post(self, url: str, **kwargs: Any) -> FakeOpenRouterResponse:
+        self.calls.append({"url": url, **kwargs})
+        return self.response
+
+
+def test_openrouter_completion() -> None:
+    import json
+
+    client = FakeOpenRouterClient(json.dumps(VALID_PAYLOAD))
+    settings = Settings(
+        llm_provider="openrouter",
+        openrouter_api_key="test",
+        openrouter_model="google/gemma-4-31b-it:free",
+        llm_fallback_providers="",
+    )
+    result = llm_service.customize_resume(
+        "A" * 150,
+        "B" * 150,
+        ["summary", "skills", "experience"],
+        settings=settings,
+        clients={"openrouter": client},  # type: ignore[arg-type]
+    )
+
+    assert result.match_score == 82
+    assert len(client.calls) == 1
+    assert client.calls[0]["url"].endswith("/chat/completions")
+    assert client.calls[0]["json"]["model"] == "google/gemma-4-31b-it:free"
+    assert client.calls[0]["json"]["messages"][0]["role"] == "system"
 
 
 def test_gemini_uses_json_schema_and_returns_result() -> None:
