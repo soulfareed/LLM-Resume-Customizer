@@ -146,10 +146,24 @@ def test_missing_gemini_key_returns_503() -> None:
 
 
 def test_provider_is_dynamic() -> None:
-    assert Settings(llm_provider="", openrouter_api_key="o", gemini_api_key="g").provider == "openrouter"
-    assert Settings(llm_provider="", gemini_api_key="g", groq_api_key="r").provider == "gemini"
-    assert Settings(llm_provider="groq", gemini_api_key="g", groq_api_key="r").provider == "groq"
-    assert Settings(llm_provider="", gemini_api_key="", groq_api_key="r").provider == "groq"
+    assert (
+        Settings(
+            _env_file=None, llm_provider="", openrouter_api_key="o", gemini_api_key="g"
+        ).provider
+        == "openrouter"
+    )
+    assert (
+        Settings(_env_file=None, llm_provider="", gemini_api_key="g", groq_api_key="r").provider
+        == "gemini"
+    )
+    assert (
+        Settings(_env_file=None, llm_provider="groq", gemini_api_key="g", groq_api_key="r").provider
+        == "groq"
+    )
+    assert (
+        Settings(_env_file=None, llm_provider="", gemini_api_key="", groq_api_key="r").provider
+        == "groq"
+    )
 
 
 class FakeOpenRouterResponse:

@@ -28,6 +28,13 @@ class EmptyResumeError(ResumeParseError):
 def normalize_text(text: str) -> str:
     """Tidy extraction artefacts without changing the resume's content."""
     text = text.replace("\x00", " ")
+    # Custom PDF bullet fonts are sometimes extracted as (cid:127), (cid:128), etc.
+    # They are font-encoding noise, not resume content.
+    text = re.sub(r"\(cid:\s*\d+\)", "", text, flags=re.IGNORECASE)
+    # Common private-use bullet glyphs from PDF fonts.
+    text = text.replace("\uf0b7", "•").replace("\uf0a7", "•")
+    # Remove other non-printable control characters.
+    text = re.sub(r"[\x01-\x08\x0b\x0c\x0e-\x1f]", " ", text)
     text = re.sub(r"[ \t]+", " ", text)
     text = re.sub(r" *\n *", "\n", text)
     text = re.sub(r"\n{3,}", "\n\n", text)

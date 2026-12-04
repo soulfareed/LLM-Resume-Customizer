@@ -12,6 +12,7 @@ from app.services.parser import (
     EmptyResumeError,
     UnsupportedFileTypeError,
     extract_resume_text,
+    normalize_text,
 )
 
 SAMPLE_TEXT = (
@@ -41,6 +42,16 @@ def make_docx(paragraphs: list[str]) -> bytes:
     buffer = io.BytesIO()
     document.save(buffer)
     return buffer.getvalue()
+
+
+def test_strips_pdf_cid_artifacts() -> None:
+    text = normalize_text(
+        "(cid:127) Built the API\n(cid:128) Reduced latency by 30%\n(CID: 129) Mentored engineers"
+    )
+    assert "(cid:" not in text.lower()
+    assert "Built the API" in text
+    assert "Reduced latency by 30%" in text
+    assert "Mentored engineers" in text
 
 
 def test_extracts_pdf_text() -> None:
