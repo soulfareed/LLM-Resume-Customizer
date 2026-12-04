@@ -54,3 +54,15 @@ export interface CustomizeResult {
 }
 
 export type ExportFormat = "pdf" | "docx" | "txt";
+
+export type TemplateName = "classic" | "modern" | "minimal";
+
+export const TEMPLATE_OPTIONS: {
+  id: TemplateName;
+  label: string;
+  description: string;
+}[] = [
+  { id: "classic", label: "Classic", description: "Serif, ruled sections" },
+  { id: "modern", label: "Modern", description: "Dark header, warm accents" },
+  { id: "minimal", label: "Minimal", description: "Centered, quiet spacing" },
+];

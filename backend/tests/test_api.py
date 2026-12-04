@@ -97,8 +97,22 @@ def test_export_returns_attachment() -> None:
         json={
             "customized_resume": {"name": "Jordan Blake", "summary": "Hello"},
             "format": "txt",
+            "template": "modern",
         },
     )
     assert response.status_code == 200
     assert response.headers["content-disposition"].startswith("attachment;")
+    assert "Modern" in response.headers["content-disposition"]
     assert "JORDAN" in response.text
+
+
+def test_export_rejects_unknown_template() -> None:
+    response = client.post(
+        "/api/export",
+        json={
+            "customized_resume": {"name": "Jordan Blake", "summary": "Hello"},
+            "format": "txt",
+            "template": "not-a-template",
+        },
+    )
+    assert response.status_code == 422

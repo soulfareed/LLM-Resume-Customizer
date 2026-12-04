@@ -6,15 +6,6 @@ The editing is intentionally conservative: the LLM may reorder, rephrase, and em
 
 ![Tailor home screen](docs/screenshots/home.jpg)
 
-## Live demo
-
-- **Frontend:** <https://frontend-mocha-rho-89.vercel.app>
-- **Backend API:** <https://llm-resume-customizer.onrender.com>
-- **API docs:** <https://llm-resume-customizer.onrender.com/docs>
-- **Health:** <https://llm-resume-customizer.onrender.com/health>
-
-The free-tier backend can cold-start after inactivity, so the first request may take 30–60 seconds.
-
 ## AI tools used
 
 | Purpose | Tool |
@@ -58,6 +49,7 @@ No database, no authentication, no extra services, no state or UI libraries.
 - Match score (0–100) with a stated rubric.
 - Matched skills, suggested missing keywords, and a change summary.
 - Download as PDF, DOCX, or TXT.
+- Choose from three download templates — **Classic**, **Modern**, or **Minimal** — from the results view. The selected template is applied to generated files and included in the filename.
 - Friendly error messages for invalid files, parsing failures, LLM failures, and network issues.
 
 ### Bonuses implemented
@@ -220,11 +212,12 @@ JSON body:
 ```json
 {
   "customized_resume": { "...the object from /api/customize..." },
-  "format": "pdf"
+  "format": "pdf",
+  "template": "modern"
 }
 ```
 
-`format` is `pdf`, `docx`, or `txt`. The response is a file attachment with a `Content-Disposition` filename such as `Jordan_Blake_Resume.pdf`. CORS exposes this header to the frontend.
+`format` is `pdf`, `docx`, or `txt`. `template` is `classic`, `modern`, or `minimal` (defaults to `classic`). The response is a file attachment with a `Content-Disposition` filename such as `Jordan_Blake_Resume_Modern.pdf`. CORS exposes this header to the frontend.
 
 ### Error handling
 
@@ -363,15 +356,6 @@ Option A — Blueprint (recommended):
 
 `render.yaml` also sets `LLM_BASE_URL=https://openrouter.ai/api/v1` and the default model. Change `LLM_BASE_URL`, `LLM_MODEL`, and `LLM_API_KEY` to use a different OpenAI-compatible provider.
 
-### Render troubleshooting
-
-- **“No open ports detected”** means the Start Command is binding to `127.0.0.1` only. It must be exactly:
-  ```bash
-  uvicorn app.main:app --host 0.0.0.0 --port $PORT
-  ```
-- **`get_logger()` TypeError in FastAPI telemetry** comes from a stale/older `opentelemetry-api` in the build environment. The backend disables FastAPI native telemetry and `requirements.txt` pins `opentelemetry-api==1.45.3`. Redeploy with **Clear build cache & deploy** if Render kept an older package.
-- Set **Health Check Path** to `/health`; both `GET` and `HEAD` return `200`.
-- If Render reports Python `3.14`, set `PYTHON_VERSION=3.12.8` in the service environment and redeploy. The Blueprint already does this.
 4. Deploy and confirm `https://<service>.onrender.com/health` returns `{"status":"ok"}`.
 
 Option B — manual web service:
@@ -411,7 +395,7 @@ Option B — manual web service:
 - **Free-tier quotas:** free models can be rate-limited; configure a second provider via `LLM_FALLBACK_*` if needed.
 - **Privacy:** uploaded resume text is sent to the configured LLM provider for processing; do not upload documents you are not comfortable sending to that provider.
 - **Source parsing:** scanned/image-only PDFs are unsupported, and PDF-specific artifacts such as `(cid:127)` are cleaned during parsing.
-- **Exports:** PDF, DOCX, and TXT files use a clean regenerated layout, not the original resume template.
+- **Exports:** PDF, DOCX, and TXT files use a clean regenerated layout, not the original resume template. Three download templates are available: Classic, Modern, and Minimal.
 
 ## Known limitations and trade-offs
 

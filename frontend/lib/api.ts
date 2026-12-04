@@ -3,6 +3,7 @@ import type {
   ExportFormat,
   ResumeData,
   SectionName,
+  TemplateName,
 } from "@/lib/types";
 
 const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(
@@ -86,13 +87,14 @@ export async function customizeResume(input: {
 export async function exportResume(
   resume: ResumeData,
   format: ExportFormat,
+  template: TemplateName,
 ): Promise<{ blob: Blob; filename: string }> {
   let response: Response;
   try {
     response = await fetch(`${API_URL}/api/export`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ customized_resume: resume, format }),
+      body: JSON.stringify({ customized_resume: resume, format, template }),
     });
   } catch {
     throw new ApiError(0, "We couldn't reach the server to generate your download.");

@@ -6,7 +6,13 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 SectionName = Literal["summary", "skills", "experience"]
 ExportFormat = Literal["pdf", "docx", "txt"]
+TemplateName = Literal["classic", "modern", "minimal"]
 ALL_SECTIONS: tuple[SectionName, ...] = ("summary", "skills", "experience")
+TEMPLATE_LABELS: dict[TemplateName, str] = {
+    "classic": "Classic",
+    "modern": "Modern",
+    "minimal": "Minimal",
+}
 
 
 class AppModel(BaseModel):
@@ -143,3 +149,4 @@ class CustomizeResponse(AppModel):
 class ExportRequest(AppModel):
     customized_resume: CustomizedResume
     format: ExportFormat
+    template: TemplateName = "classic"

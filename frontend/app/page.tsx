@@ -25,6 +25,7 @@ import {
   type CustomizeResult,
   type ExportFormat,
   type SectionName,
+  type TemplateName,
 } from "@/lib/types";
 
 const TRUST_POINTS = [
@@ -54,6 +55,7 @@ export default function HomePage() {
   const [result, setResult] = useState<CustomizeResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [downloading, setDownloading] = useState<ExportFormat | null>(null);
+  const [template, setTemplate] = useState<TemplateName>("classic");
   const [error, setError] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
 
@@ -130,7 +132,11 @@ export default function HomePage() {
     setDownloading(format);
     setDownloadError(null);
     try {
-      const { blob, filename } = await exportResume(result.customized_resume, format);
+      const { blob, filename } = await exportResume(
+        result.customized_resume,
+        format,
+        template,
+      );
       saveBlob(blob, filename);
     } catch (caught) {
       setDownloadError(
@@ -310,6 +316,8 @@ export default function HomePage() {
               result={result}
               downloading={downloading}
               downloadError={downloadError}
+              template={template}
+              onTemplateChange={setTemplate}
               onDownload={handleDownload}
               onDismissDownloadError={() => setDownloadError(null)}
             />

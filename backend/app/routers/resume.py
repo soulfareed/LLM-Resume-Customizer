@@ -111,7 +111,9 @@ async def customize(
 def export(request: ExportRequest) -> Response:
     """Generate a downloadable PDF, DOCX or TXT file."""
     try:
-        content, media_type, filename = export_resume(request.customized_resume, request.format)
+        content, media_type, filename = export_resume(
+            request.customized_resume, request.format, request.template
+        )
     except Exception as exc:
         logger.exception("Export failed")
         raise HTTPException(status_code=500, detail="We couldn't generate that file. Please try again.") from exc

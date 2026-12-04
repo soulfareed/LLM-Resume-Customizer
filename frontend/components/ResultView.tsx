@@ -8,13 +8,16 @@ import { ErrorBanner } from "@/components/ErrorBanner";
 import { AlertIcon, CheckIcon, CompareIcon, FileIcon, SparklesIcon } from "@/components/icons";
 import { ResumePreview } from "@/components/ResumePreview";
 import { ScoreRing } from "@/components/ScoreRing";
+import { TemplatePicker } from "@/components/TemplatePicker";
 import { scoreBand } from "@/lib/format";
-import type { CustomizeResult, ExportFormat } from "@/lib/types";
+import type { CustomizeResult, ExportFormat, TemplateName } from "@/lib/types";
 
 interface ResultViewProps {
   result: CustomizeResult;
   downloading: ExportFormat | null;
   downloadError: string | null;
+  template: TemplateName;
+  onTemplateChange: (template: TemplateName) => void;
   onDownload: (format: ExportFormat) => void;
   onDismissDownloadError: () => void;
 }
@@ -23,6 +26,8 @@ export function ResultView({
   result,
   downloading,
   downloadError,
+  template,
+  onTemplateChange,
   onDownload,
   onDismissDownloadError,
 }: ResultViewProps) {
@@ -49,7 +54,19 @@ export function ResultView({
             Same facts, sharper framing. Review the edits, then download in your preferred format.
           </p>
         </div>
-        <DownloadButtons downloading={downloading} onDownload={onDownload} />
+        <div className="flex flex-col gap-3 sm:items-end">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-ink-muted">
+              Download template
+            </span>
+            <TemplatePicker
+              value={template}
+              onChange={onTemplateChange}
+              disabled={downloading !== null}
+            />
+          </div>
+          <DownloadButtons downloading={downloading} onDownload={onDownload} />
+        </div>
       </div>
 
       {downloadError && (
