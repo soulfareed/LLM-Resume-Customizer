@@ -334,9 +334,19 @@ export default function HomePage() {
             <span className="font-serif text-sm tracking-tight text-ink">Tailor</span>
             <span className="text-[10px] text-ink-faint">Next.js · FastAPI · AI</span>
           </div>
-          <p className="text-[10.5px] text-ink-muted">
-            Built for honest applications. Your resume is not retained.
-          </p>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px] text-ink-muted">
+            <p>Built for honest applications. Your resume is not retained.</p>
+            <span aria-hidden="true" className="hidden text-ink-faint sm:inline">
+              ·
+            </span>
+            <p>
+              Made with{" "}
+              <span aria-hidden="true" className="text-red-500">
+                ♥
+              </span>
+              <span className="sr-only"> love</span> by Fareed
+            </p>
+          </div>
         </div>
       </footer>
     </div>
